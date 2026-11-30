@@ -6521,23 +6521,28 @@ pair_cmp_i32!(
     /// eq_i32_pair_to_mask(&[1, 2, 3], &[1, 0, 3], &mut w);
     /// assert_eq!(w[0], 0b101);
     /// ```
-    eq_i32_pair_to_mask, |x, y| !(x.gt_bitmask(y) | y.gt_bitmask(x))
+    eq_i32_pair_to_mask,
+    |x, y| !(x.gt_bitmask(y) | y.gt_bitmask(x))
 );
 pair_cmp_i32!(
     /// Packs `a[i] < b[i]` over `i32` (signed; ONNX `Less`).
-    lt_i32_pair_to_mask, |x, y| y.gt_bitmask(x)
+    lt_i32_pair_to_mask,
+    |x, y| y.gt_bitmask(x)
 );
 pair_cmp_i32!(
     /// Packs `a[i] <= b[i]` over `i32` (signed; ONNX `LessOrEqual`).
-    le_i32_pair_to_mask, |x, y| !x.gt_bitmask(y)
+    le_i32_pair_to_mask,
+    |x, y| !x.gt_bitmask(y)
 );
 pair_cmp_i32!(
     /// Packs `a[i] > b[i]` over `i32` (signed; ONNX `Greater`).
-    gt_i32_pair_to_mask, |x, y| x.gt_bitmask(y)
+    gt_i32_pair_to_mask,
+    |x, y| x.gt_bitmask(y)
 );
 pair_cmp_i32!(
     /// Packs `a[i] >= b[i]` over `i32` (signed; ONNX `GreaterOrEqual`).
-    ge_i32_pair_to_mask, |x, y| !y.gt_bitmask(x)
+    ge_i32_pair_to_mask,
+    |x, y| !y.gt_bitmask(x)
 );
 
 macro_rules! pair_cmp_i64 {
@@ -6568,23 +6573,28 @@ pair_cmp_i64!(
     /// eq_i64_pair_to_mask(&[i64::MIN, 2, -3], &[i64::MIN, 0, -3], &mut w);
     /// assert_eq!(w[0], 0b101);
     /// ```
-    eq_i64_pair_to_mask, |x, y| x.cmpeq_mask(y)
+    eq_i64_pair_to_mask,
+    |x, y| x.cmpeq_mask(y)
 );
 pair_cmp_i64!(
     /// Packs `a[i] < b[i]` over `i64` (signed; ONNX `Less`).
-    lt_i64_pair_to_mask, |x, y| y.cmpgt_mask(x)
+    lt_i64_pair_to_mask,
+    |x, y| y.cmpgt_mask(x)
 );
 pair_cmp_i64!(
     /// Packs `a[i] <= b[i]` over `i64` (signed; ONNX `LessOrEqual`).
-    le_i64_pair_to_mask, |x, y| !x.cmpgt_mask(y)
+    le_i64_pair_to_mask,
+    |x, y| !x.cmpgt_mask(y)
 );
 pair_cmp_i64!(
     /// Packs `a[i] > b[i]` over `i64` (signed; ONNX `Greater`).
-    gt_i64_pair_to_mask, |x, y| x.cmpgt_mask(y)
+    gt_i64_pair_to_mask,
+    |x, y| x.cmpgt_mask(y)
 );
 pair_cmp_i64!(
     /// Packs `a[i] >= b[i]` over `i64` (signed; ONNX `GreaterOrEqual`).
-    ge_i64_pair_to_mask, |x, y| !y.cmpgt_mask(x)
+    ge_i64_pair_to_mask,
+    |x, y| !y.cmpgt_mask(x)
 );
 
 macro_rules! pair_cmp_f32 {
@@ -6617,23 +6627,28 @@ pair_cmp_f32!(
     /// eq_f32_pair_to_mask(&[1.0, f32::NAN, -0.0], &[1.0, f32::NAN, 0.0], &mut w);
     /// assert_eq!(w[0], 0b101);
     /// ```
-    eq_f32_pair_to_mask, simd_eq
+    eq_f32_pair_to_mask,
+    simd_eq
 );
 pair_cmp_f32!(
     /// Packs `a[i] < b[i]` over `f32` (ONNX `Less`).
-    lt_f32_pair_to_mask, simd_lt
+    lt_f32_pair_to_mask,
+    simd_lt
 );
 pair_cmp_f32!(
     /// Packs `a[i] <= b[i]` over `f32` (ONNX `LessOrEqual`).
-    le_f32_pair_to_mask, simd_le
+    le_f32_pair_to_mask,
+    simd_le
 );
 pair_cmp_f32!(
     /// Packs `a[i] > b[i]` over `f32` (ONNX `Greater`).
-    gt_f32_pair_to_mask, simd_gt
+    gt_f32_pair_to_mask,
+    simd_gt
 );
 pair_cmp_f32!(
     /// Packs `a[i] >= b[i]` over `f32` (ONNX `GreaterOrEqual`).
-    ge_f32_pair_to_mask, simd_ge
+    ge_f32_pair_to_mask,
+    simd_ge
 );
 
 macro_rules! scalar_cmp_i64 {
@@ -6663,27 +6678,33 @@ scalar_cmp_i64!(
     /// eq_i64_to_mask(&[-1, 5, -1, i64::MAX], -1, &mut w);
     /// assert_eq!(w[0], 0b0101);
     /// ```
-    eq_i64_to_mask, |x, t| x.cmpeq_mask(t)
+    eq_i64_to_mask,
+    |x, t| x.cmpeq_mask(t)
 );
 scalar_cmp_i64!(
     /// Packs `values[i] != threshold` over `i64`.
-    ne_i64_to_mask, |x, t| !x.cmpeq_mask(t)
+    ne_i64_to_mask,
+    |x, t| !x.cmpeq_mask(t)
 );
 scalar_cmp_i64!(
     /// Packs `values[i] < threshold` over `i64` (signed).
-    lt_i64_to_mask, |x, t| t.cmpgt_mask(x)
+    lt_i64_to_mask,
+    |x, t| t.cmpgt_mask(x)
 );
 scalar_cmp_i64!(
     /// Packs `values[i] <= threshold` over `i64` (signed).
-    le_i64_to_mask, |x, t| !x.cmpgt_mask(t)
+    le_i64_to_mask,
+    |x, t| !x.cmpgt_mask(t)
 );
 scalar_cmp_i64!(
     /// Packs `values[i] > threshold` over `i64` (signed).
-    gt_i64_to_mask, |x, t| x.cmpgt_mask(t)
+    gt_i64_to_mask,
+    |x, t| x.cmpgt_mask(t)
 );
 scalar_cmp_i64!(
     /// Packs `values[i] >= threshold` over `i64` (signed).
-    ge_i64_to_mask, |x, t| !t.cmpgt_mask(x)
+    ge_i64_to_mask,
+    |x, t| !t.cmpgt_mask(x)
 );
 
 /// `dst[i] = if mask bit i { a[i] } else { b[i] }` — the conditional-select

@@ -416,57 +416,81 @@ macro_rules! tdp3 {
 
 tdp3!(
     /// `TDPBSSD` — signed i8 × signed i8 → i32 (AMX-INT8).
-    tdpbssd, "tdpbssd", int8
+    tdpbssd,
+    "tdpbssd",
+    int8
 );
 tdp3!(
     /// `TDPBSUD` — signed i8 (S1) × unsigned u8 (S2) → i32 (AMX-INT8).
-    tdpbsud, "tdpbsud", int8
+    tdpbsud,
+    "tdpbsud",
+    int8
 );
 tdp3!(
     /// `TDPBUSD` — unsigned u8 (S1) × signed i8 (S2) → i32 (AMX-INT8). The
     /// kernel's op: [`tdpbusd::<0, 2, 1>`] is the validated `C4 E2 71 5E C2`.
-    tdpbusd, "tdpbusd", int8
+    tdpbusd,
+    "tdpbusd",
+    int8
 );
 tdp3!(
     /// `TDPBUUD` — unsigned u8 × unsigned u8 → i32 (AMX-INT8).
-    tdpbuud, "tdpbuud", int8
+    tdpbuud,
+    "tdpbuud",
+    int8
 );
 tdp3!(
     /// `TDPBF16PS` — bf16 × bf16 → f32 (AMX-BF16). [`tdpbf16ps::<0, 2, 1>`] is
     /// the validated `C4 E2 72 5C C2`.
-    tdpbf16ps, "tdpbf16ps", bf16
+    tdpbf16ps,
+    "tdpbf16ps",
+    bf16
 );
 tdp3!(
     /// `TDPFP16PS` — fp16 × fp16 → f32 (AMX-FP16, Granite Rapids).
     /// Assembler-verified only.
-    tdpfp16ps, "tdpfp16ps", fp16
+    tdpfp16ps,
+    "tdpfp16ps",
+    fp16
 );
 tdp3!(
     /// `TCMMIMFP16PS` — imaginary part of a complex fp16 matrix product → f32
     /// (AMX-COMPLEX). Assembler-verified only.
-    tcmmimfp16ps, "tcmmimfp16ps", complex
+    tcmmimfp16ps,
+    "tcmmimfp16ps",
+    complex
 );
 tdp3!(
     /// `TCMMRLFP16PS` — real part of a complex fp16 matrix product → f32
     /// (AMX-COMPLEX). Assembler-verified only.
-    tcmmrlfp16ps, "tcmmrlfp16ps", complex
+    tcmmrlfp16ps,
+    "tcmmrlfp16ps",
+    complex
 );
 tdp3!(
     /// `TDPBF8PS` — E5M2 × E5M2 → f32 (AMX-FP8, Diamond Rapids).
     /// Assembler-verified only.
-    tdpbf8ps, "tdpbf8ps", fp8
+    tdpbf8ps,
+    "tdpbf8ps",
+    fp8
 );
 tdp3!(
     /// `TDPBHF8PS` — E5M2 (S1) × E4M3 (S2) → f32 (AMX-FP8). Assembler-verified only.
-    tdpbhf8ps, "tdpbhf8ps", fp8
+    tdpbhf8ps,
+    "tdpbhf8ps",
+    fp8
 );
 tdp3!(
     /// `TDPHBF8PS` — E4M3 (S1) × E5M2 (S2) → f32 (AMX-FP8). Assembler-verified only.
-    tdphbf8ps, "tdphbf8ps", fp8
+    tdphbf8ps,
+    "tdphbf8ps",
+    fp8
 );
 tdp3!(
     /// `TDPHF8PS` — E4M3 × E4M3 → f32 (AMX-FP8). Assembler-verified only.
-    tdphf8ps, "tdphf8ps", fp8
+    tdphf8ps,
+    "tdphf8ps",
+    fp8
 );
 /// `TMMULTF32PS` — tf32 × tf32 → f32 (AMX-TF32). CLAIMED — no host has
 /// executed it.
@@ -616,33 +640,51 @@ macro_rules! tile_row_to_zmm {
 tile_row_to_zmm!(
     /// `TCVTROWD2PS` — one tile row of 16 × i32 converted to 16 × f32.
     /// Assembler-verified only.
-    tcvtrowd2ps, tcvtrowd2ps_imm, "tcvtrowd2ps", core::arch::x86_64::__m512
+    tcvtrowd2ps,
+    tcvtrowd2ps_imm,
+    "tcvtrowd2ps",
+    core::arch::x86_64::__m512
 );
 #[cfg(target_feature = "avx512f")]
 tile_row_to_zmm!(
     /// `TCVTROWPS2PHH` — tile row of f32 → fp16, high halves. Assembler-verified only.
-    tcvtrowps2phh, tcvtrowps2phh_imm, "tcvtrowps2phh", core::arch::x86_64::__m512i
+    tcvtrowps2phh,
+    tcvtrowps2phh_imm,
+    "tcvtrowps2phh",
+    core::arch::x86_64::__m512i
 );
 #[cfg(target_feature = "avx512f")]
 tile_row_to_zmm!(
     /// `TCVTROWPS2PHL` — tile row of f32 → fp16, low halves. Assembler-verified only.
-    tcvtrowps2phl, tcvtrowps2phl_imm, "tcvtrowps2phl", core::arch::x86_64::__m512i
+    tcvtrowps2phl,
+    tcvtrowps2phl_imm,
+    "tcvtrowps2phl",
+    core::arch::x86_64::__m512i
 );
 #[cfg(target_feature = "avx512f")]
 tile_row_to_zmm!(
     /// `TCVTROWPS2BF16H` — tile row of f32 → bf16, high halves. Assembler-verified only.
-    tcvtrowps2bf16h, tcvtrowps2bf16h_imm, "tcvtrowps2bf16h", core::arch::x86_64::__m512i
+    tcvtrowps2bf16h,
+    tcvtrowps2bf16h_imm,
+    "tcvtrowps2bf16h",
+    core::arch::x86_64::__m512i
 );
 #[cfg(target_feature = "avx512f")]
 tile_row_to_zmm!(
     /// `TCVTROWPS2BF16L` — tile row of f32 → bf16, low halves. Assembler-verified only.
-    tcvtrowps2bf16l, tcvtrowps2bf16l_imm, "tcvtrowps2bf16l", core::arch::x86_64::__m512i
+    tcvtrowps2bf16l,
+    tcvtrowps2bf16l_imm,
+    "tcvtrowps2bf16l",
+    core::arch::x86_64::__m512i
 );
 #[cfg(target_feature = "avx512f")]
 tile_row_to_zmm!(
     /// `TILEMOVROW` — one 64-byte tile row moved into a zmm unchanged.
     /// Assembler-verified only.
-    tilemovrow, tilemovrow_imm, "tilemovrow", core::arch::x86_64::__m512i
+    tilemovrow,
+    tilemovrow_imm,
+    "tilemovrow",
+    core::arch::x86_64::__m512i
 );
 
 // ── Per-tier detection ──────────────────────────────────────────────────────
