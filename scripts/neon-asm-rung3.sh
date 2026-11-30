@@ -25,15 +25,19 @@ TD="${CARGO_TARGET_DIR:-$ROOT/target-aarch64}"
 echo "==> emitting aarch64 assembly of neon-simd-parity (link step skipped)"
 # Stale-assembly guard: remove any previous .s FIRST and let a build failure
 # fail the script — with `|| true` and suppressed output, a broken build would
-# leave an older .s for `ls -t` to pick up and the gate would PASS on assembly
+# leave an older .s for the check below to read and the gate would PASS on assembly
 # that does not match the source (CodeRabbit, PR #306).
-rm -f "$TD/$TARGET/release/deps/"neon_simd_parity-*.s
+# rustc writes the assembly to this exact path: cargo's build directory layout
+# is not a stable interface, and from Rust 1.100 an `.s` emitted without a path
+# no longer lands in `release/deps/`.
+ASM="$TD/neon-asm-rung3/$TARGET/neon_simd_parity.s"
+mkdir -p "$(dirname "$ASM")"
+rm -f "$ASM"
 # A cached build re-emits no .s after the rm, so force the harness crate to
 # recompile (the library stays cached); see scripts/codegen-witness.sh.
 touch "$ROOT/crates/neon-simd-parity/src/main.rs"
 CARGO_TARGET_DIR="$TD" cargo rustc --release --manifest-path "$MANIFEST" --target "$TARGET" \
-  -- --emit=asm -C debuginfo=0
-ASM="$(ls -t "$TD/$TARGET/release/deps/"neon_simd_parity-*.s | head -1)"
+  -- --emit="asm=$ASM" -C debuginfo=0
 [ -f "$ASM" ] || { echo "no .s produced"; exit 2; }
 echo "asm: $ASM"
 

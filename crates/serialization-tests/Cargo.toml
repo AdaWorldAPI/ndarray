@@ -11,12 +11,11 @@ doc = false
 doctest = false
 
 [dependencies]
-ndarray = { workspace = true, features = ["serde"] }
-
 serde = { version = "1.0.100", default-features = false }
-ron = { version = "0.8.1" }
 
 [dev-dependencies]
+ndarray = { workspace = true, features = ["serde"] }
+ron = { version = "0.8.1" }
 serde_json = { version = "1.0.40" }
 # >=0.8.11 to avoid rmp-serde security vulnerability
 # <0.8.14 to allows MSRV 1.64.0

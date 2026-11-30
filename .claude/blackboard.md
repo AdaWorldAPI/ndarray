@@ -4578,3 +4578,64 @@ laws, ExtentUnsupported, row bounds) and WITNESS in OrderedLaneWitness; no new t
   41 hits reported, 6 files; checked against my own grep of src/ and crates/:
   0 wrong, 0 missed.
 - Consumer: lance-graph mask-risc `SelFold` (gate B), not started.
+
+## 2026-11-30 — Rust 1.99.0 → 1.100.1 (channel only; `rust-version` floor stays 1.99.0)
+
+Edited: `rust-toolchain.toml` (+ bump log), CI clippy matrix and the four
+`dtolnay/rust-toolchain@` steps, both Dockerfiles, CLAUDE.md, README(-DE), the
+safe-intrinsic probe header. Kept: `rust-version = "1.99.0"` and CI
+`MSRV`/`BLAS_MSRV` (no 1.100-only API used), as lance-graph did for the same bump.
+
+Toolchain leg measured alone first: error-SET diff of
+`clippy --workspace --all-targets --keep-going --message-format=short -D warnings`
+on 1.99.0 vs 1.100.1, unchanged code. The first 1.100.1 run reported FEWER
+errors (10 vs 16): a new `needless_bool` in the library (`blas_compat_1d`,
+feature blas) failed `ndarray`, so the targets with baseline errors were never
+reached. Fixed in order, each re-measured on both toolchains:
+
+- `needless_bool`: src/linalg/impl_linalg.rs, same truth table.
+- `needless_range_loop` ×2, reached once the lib built: examples/u9_abacus,
+  examples/u9_domino (`iter_mut().skip(start)` keeps a start past BITS empty).
+- `cargo::unused_dependencies` (Cargo's new lint, warn): p64 → fractal removed;
+  ndarray-gen / ndarray-rand / ndarray + ron moved to dev-dependencies of
+  blas-tests / numeric-tests / serialization-tests.
+- rustfmt 1.100 splits macro arguments after a doc comment: 39 sites in
+  amx_ops.rs and simd_masking_ops.rs; both rustfmts accept the result.
+- Cargo 1.100's new build-dir layout: a bare `--emit=asm` no longer writes next
+  to the example / into deps/. codegen-witness.sh and neon-asm-rung3.sh found
+  nothing (unchanged neon gate on 1.100.1: exit 2); codec8_asm_diff.sh read a
+  STALE .s from the 1.99.0 build. All three now pass `--emit=asm=<path>`.
+
+After the fixes the error sets are identical (16 pre-existing: cesium lib
+tests, u64x64 example, blas-tests without a backend; 0 unused-dep warnings).
+
+Gates on 1.100.1:
+
+| gate | result |
+|---|---|
+| CI rows: clippy `--features approx,serde,rayon` / `--features native` (CI RUSTFLAGS) | exit 0 |
+| `fmt --all --check` (1.100.1 and 1.99.0) | exit 0 |
+| `test --lib` native (host, avx512f=true) | 2744 passed, 32 ignored |
+| `test --lib` v3 | 2693 passed, 31 ignored |
+| `test --doc` | 927 passed, 44 ignored |
+| masking-parity native (avx512f=true) / native v3 (avx512f=false) | PASS / PASS |
+| codegen-witness avx2 (v3) / avx512 (v4) / neon (aarch64) | PASS ×3 (also on 1.99.0) |
+| neon-asm-rung3 | PASS, 800 vector / 48 scalar (same on 1.99.0) |
+| aarch64 configs pi5 / graviton / apple-m2, `check --lib` | exit 0 (1.100 rejects ABI-altering ARM target features; none of ours do) |
+| floor: `cargo +1.99.0 check --workspace --exclude blas-tests --all-targets` | exit 0 |
+| safe_intrinsic_probe | unchanged: E0133 on aarch64 / x86-64-v4 without `#[target_feature]`; wasm OK |
+
+Not run here: masking-parity wasm / wasm-scalar / neon-qemu / avx-qemu /
+v2-qemu / nightly, the i686 and s390x cross rows (1.100 changes the x86 "Rust"
+ABI to use SSE registers where always available).
+
+1.100 abilities, measured as compiling on 1.100.1 and E0658 on 1.99.0:
+`Allocator` + `Vec::with_capacity_in` (a 64-byte `Align64` allocator probe
+gives a 64-aligned `Vec<f32, Align64>`), `core::mem::DropGuard`,
+`Vec::from_fn`, the `!` type. Synergy notes and the probe plan are in the
+PR body; nothing adopts them yet (`rust-version` would move to 1.100).
+
+Loose ends: `OwnedRepr` is a plain `Vec<A>`, so `f32` arrays are 4-byte
+aligned while every SIMD backend uses unaligned loads (0 aligned load/store
+intrinsics in src/). An aligned-allocator `OwnedRepr` is the candidate; it
+needs a split-load benchmark first, never a claim.

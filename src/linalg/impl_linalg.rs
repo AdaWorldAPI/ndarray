@@ -803,10 +803,7 @@ where
         return false;
     }
     let stride = a.strides()[0];
-    if stride == 0 || stride > blas_index::MAX as isize || stride < blas_index::MIN as isize {
-        return false;
-    }
-    true
+    stride != 0 && (blas_index::MIN as isize..=blas_index::MAX as isize).contains(&stride)
 }
 
 #[cfg(feature = "blas")]

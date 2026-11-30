@@ -30,12 +30,17 @@ EXPECT="${1:?expect: avx512|avx2|neon}"
 TRIPLE="${2:-$(rustc -vV | sed -n 's/^host: //p')}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD="${CARGO_TARGET_DIR:-$ROOT/target}"
-OUT="$TD/$TRIPLE/ci-codegen/examples"
+# rustc writes the assembly to this exact path (`--emit=asm=<path>`). Cargo's
+# build directory layout is not a stable interface: from Rust 1.100 an `.s`
+# emitted without a path lands under `<profile>/build/<pkg>/<hash>/out/`
+# instead of next to the example, which the old `ls -t` glob never found.
+ASM="$TD/codegen-witness/$TRIPLE/ternlog_codegen_probe.s"
+mkdir -p "$(dirname "$ASM")"
 
 cd "$ROOT"
-rm -f "$OUT"/ternlog_codegen_probe-*.s
+rm -f "$ASM"
 # Deleting the old .s is only half of "never grade stale assembly": a cached
-# build re-emits nothing, so the glob below would find no file at all (it did,
+# build re-emits nothing, so there would be no file at all (there was none,
 # on the first run after the rm landed). Touching the probe source forces the
 # ONE crate that produces the .s to recompile; the library stays cached.
 touch "$ROOT/examples/ternlog_codegen_probe.rs"
@@ -47,12 +52,11 @@ HOST="$(rustc -vV | sed -n 's/^host: //p')"
 # WITNESS_NO_RUN=1: build and inspect only, never execute — for a NATIVE triple
 # on a host that cannot run the arm (an x86-64-v4 build on a runner without
 # avx512f would SIGILL in the self-check). The assembly assertions still run.
-if [ "$TRIPLE" = "$HOST" ] && [ "${WITNESS_NO_RUN:-0}" != "1" ]; then EMIT="asm,link"; else EMIT="asm"; fi
+if [ "$TRIPLE" = "$HOST" ] && [ "${WITNESS_NO_RUN:-0}" != "1" ]; then EMIT="asm=$ASM,link"; else EMIT="asm=$ASM"; fi
 echo "==> building ternlog_codegen_probe (profile ci-codegen, --emit=$EMIT) for $TRIPLE, expecting $EXPECT"
 # shellcheck disable=SC2086  # CARGO_ARGS is deliberately word-split
 cargo ${CARGO_ARGS:-} rustc --profile ci-codegen --example ternlog_codegen_probe --target "$TRIPLE" -- --emit="$EMIT" -C debuginfo=0
-ASM="$(ls -t "$OUT"/ternlog_codegen_probe-*.s | head -1)"
-[ -f "$ASM" ] || { echo "no .s produced under $OUT"; exit 2; }
+[ -f "$ASM" ] || { echo "no .s produced at $ASM"; exit 2; }
 
 if [ "$TRIPLE" = "$HOST" ] && [ "${WITNESS_NO_RUN:-0}" != "1" ]; then
   echo "==> running the probe's self-check natively"

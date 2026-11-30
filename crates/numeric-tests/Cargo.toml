@@ -12,7 +12,6 @@ doctest = false
 
 [dependencies]
 ndarray = { workspace = true, features = ["approx"] }
-ndarray-rand = { workspace = true }
 
 approx = { workspace = true }
 rand = { workspace = true }
@@ -22,6 +21,7 @@ blas-src = { optional = true, version = "0.10", default-features = false, featur
 openblas-src = { optional = true, version = ">=0.10.11", default-features = false, features = ["cblas", "system"] }
 
 [dev-dependencies]
+ndarray-rand = { workspace = true }
 num-traits = { workspace = true }
 num-complex = { workspace = true }
 

@@ -353,9 +353,9 @@ impl<const BITS: usize> Abacus<BITS> {
     #[cold]
     fn undo(&mut self, start: usize, lanes: u64) {
         let mut m = lanes;
-        for k in start..BITS {
-            let old = self.col[k] ^ m;
-            self.col[k] = old;
+        for c in self.col.iter_mut().skip(start) {
+            let old = *c ^ m;
+            *c = old;
             m &= old;
             if m == 0 {
                 break;

@@ -5,8 +5,16 @@
 set -euo pipefail
 cfg=()
 [ $# -ge 1 ] && cfg=(--config "$1")
-env -u RUSTFLAGS cargo "${cfg[@]}" rustc --release --example codec8_asm_probe -- --emit asm -C codegen-units=1 >/dev/null
-asm=$(ls -t target/release/examples/codec8_asm_probe-*.s | head -1)
+# rustc writes the assembly to this exact path: cargo's build directory layout
+# is not a stable interface (from Rust 1.100 an `.s` emitted without a path no
+# longer lands in `release/examples/`, and the old glob then read a stale file).
+# The source is touched so a cached build cannot skip re-emitting it.
+asm="${CARGO_TARGET_DIR:-target}/codec8-asm-diff/codec8_asm_probe.s"
+mkdir -p "$(dirname "$asm")"
+rm -f "$asm"
+touch examples/codec8_asm_probe.rs
+env -u RUSTFLAGS cargo "${cfg[@]}" rustc --release --example codec8_asm_probe -- --emit "asm=$asm" -C codegen-units=1 >/dev/null
+[ -f "$asm" ] || { echo "no .s produced at $asm"; exit 2; }
 cut() { awk -v f="$1" '$0 ~ "^"f":" {p=1} p {print} p && /\.cfi_endproc/ {exit}' "$asm" \
   | sed -E 's/\.(LBB|LCPI|Ltmp|Lfunc_end)[0-9_]+/.L/g; s/\<'"$1"'\>/FN/g'; }
 status=0
