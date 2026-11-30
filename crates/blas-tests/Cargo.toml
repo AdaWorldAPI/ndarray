@@ -12,7 +12,6 @@ doctest = false
 
 [dependencies]
 ndarray = { workspace = true, features = ["approx", "blas"] }
-ndarray-gen = { workspace = true }
 
 blas-src = { version = "0.10", optional = true }
 openblas-src = { version = ">=0.10.11", optional = true }
@@ -20,6 +19,7 @@ netlib-src = { version = "0.8", optional = true }
 blis-src = { version = "0.2", features = ["system"], optional = true }
 
 [dev-dependencies]
+ndarray-gen = { workspace = true }
 defmac = "0.2"
 approx = { workspace = true }
 num-traits = { workspace = true }

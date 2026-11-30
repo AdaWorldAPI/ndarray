@@ -96,8 +96,8 @@ impl Abacus {
     pub fn value(&self) -> i128 {
         let mut v = 0i128;
         for w in 0..COLUMNS {
-            for k in 0..usize::from(self.n[w]) {
-                v += i128::from(self.col[w][k].count_ones()) << w;
+            for plane in &self.col[w][..usize::from(self.n[w])] {
+                v += i128::from(plane.count_ones()) << w;
             }
         }
         v
