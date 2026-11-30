@@ -21,6 +21,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="$ROOT/crates/neon-simd-parity/Cargo.toml"
 TARGET="aarch64-unknown-linux-gnu"
 TD="${CARGO_TARGET_DIR:-$ROOT/target-aarch64}"
+# Cargo resolves a relative CARGO_TARGET_DIR against the directory it is run
+# from (here, the caller's), while rustc resolves `--emit=asm=<path>` against
+# the package directory. An absolute TD keeps the .s path, the mkdir and the
+# build output on one base.
+case "$TD" in /*) ;; *) TD="$PWD/$TD" ;; esac
 
 echo "==> emitting aarch64 assembly of neon-simd-parity (link step skipped)"
 # Stale-assembly guard: remove any previous .s FIRST and let a build failure

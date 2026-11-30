@@ -30,6 +30,12 @@ EXPECT="${1:?expect: avx512|avx2|neon}"
 TRIPLE="${2:-$(rustc -vV | sed -n 's/^host: //p')}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD="${CARGO_TARGET_DIR:-$ROOT/target}"
+# Cargo runs from ROOT (the `cd` below), so a relative CARGO_TARGET_DIR
+# resolves against ROOT, while rustc resolves `--emit=asm=<path>` against the
+# package directory. An absolute TD keeps the .s path, the mkdir and the build
+# output on one base wherever the script is started from.
+case "$TD" in /*) ;; *) TD="$ROOT/$TD" ;; esac
+export CARGO_TARGET_DIR="$TD"
 # rustc writes the assembly to this exact path (`--emit=asm=<path>`). Cargo's
 # build directory layout is not a stable interface: from Rust 1.100 an `.s`
 # emitted without a path lands under `<profile>/build/<pkg>/<hash>/out/`
