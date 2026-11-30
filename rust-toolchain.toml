@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.99.0"
+channel = "1.100.1"
 # The pinned version is the `channel` line ABOVE — deliberately not restated
 # here. This comment used to open "Pinned to 1.97.1", and this file's own
 # warning explains why that is a trap: "A stale comment on a version pin is how
@@ -32,6 +32,19 @@ channel = "1.99.0"
 #                    `clippy::manual_contains` x3 (blas-mock-tests),
 #                    deprecated `std::f64::NAN` via `use std::f64;` x4
 #                    (tests/numeric.rs).
+#   1.99.0 → 1.100.1 current stable (1.100.0 2026-11-12, 1.100.1 2026-11-27);
+#                    stack alignment with lance-graph, OGAR and report-rs.
+#                    Channel ONLY: `rust-version` stays 1.99.0 (no 1.100-only
+#                    API is used). Measured alone first, as an error-SET diff
+#                    of `clippy --workspace --all-targets --keep-going` on
+#                    both toolchains: `needless_bool` (impl_linalg.rs, feature
+#                    blas; it failed the library and hid its dependents),
+#                    `needless_range_loop` x2 (u9 examples) and Cargo's new
+#                    `unused_dependencies` x5 (p64, three test crates) were
+#                    fixed first, clean on both. rustfmt 1.100 splits macro
+#                    arguments after a doc comment (39 sites, accepted by both
+#                    rustfmts). Cargo's new build-dir layout moved `--emit=asm`
+#                    output, so the three asm gates now name their output path.
 #
 # Never auto-track `stable` — bump explicitly when a future version is
 # reviewed and the workspace clippy passes clean.
