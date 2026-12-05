@@ -9,6 +9,13 @@ i64 cancellation, no sign mask. PmDivisor (cold reciprocal) measured no faster t
 divisor; the 2× is compile-time folding. tests/add_mul_pm.rs 12/12 on every arm (wasm: 3
 should_panic ignored); disables F1–F8 red (F5 needed a one-sided test).
 
+## 2026-12-05 — RESULT: carry-density sweep (EXO-535 §11 item 5)
+
+Branch `claude/codec9-carry-density`, probe `examples/carry_density`.
+- Sparse carry escalation (`add_pm` lanes, escape per carried lane) never beats the dense `PmMac` fold. The gap is 2.8–3.5× at zero carries and 6–10× at a 46 % lane-carry rate, on AVX-512 and AVX2.
+- The sparse arm is REFUSED for sum folds. Use `PmMac` / `PmMacWide`.
+- Disables C1–C4 are red. Detail: closure matrix §14.
+
 ## 2026-12-05 — RESULT: D-CODEC9-CLOSURE-0 second pass, the order law and the rest of P × M
 
 `cmp_pm` (sign-magnitude order like IEEE: negatives reversed; never touched unordered), `min_pm`/
