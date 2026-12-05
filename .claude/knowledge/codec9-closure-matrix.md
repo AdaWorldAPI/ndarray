@@ -2,7 +2,7 @@
 
 READ BY: savant-architect, vector-synthesis, simd-savant, anyone adding arithmetic over Codec9 / DR512 lanes.
 
-Status: research result, 2026-12-05, Linear EXO-535. Base master 2d730df. Shipped: the polarity laws (`lift_odd`, `lift_even`, `lift_xor`) and two compositions over them (`mul_pm`, `div_pm`), all in `abakus::pm`, no new SIMD primitive; everything else below is either existing, composable and not built, or deferred/refused with the reason.
+Status: research result, 2026-12-05, Linear EXO-535. Base master 2d730df. Shipped, all in `abakus::pm`, no new SIMD primitive: the polarity laws (`lift_odd`, `lift_even`, `lift_xor`, and the order law `cmp_pm`) and the operations over them (`mul_pm`, `div_pm`, `div_const_pm`, `rem_pm`, `min_pm`, `max_pm`, `clamp_pm`, `abs_pm`, `relu_pm`, `square_pm`, `shr_pm`, `avg_pm`, `sum_pm`). The one remaining gap is the element-wise multiply-accumulate, which needs a u16 → i32 widening word (open item 1).
 
 ## Section 1: Principle
 
@@ -23,7 +23,9 @@ Every native U8 kernel lifts to P × M through ONE polarity law. The kernel comp
 - odd: `lift_odd(x, mag)`. Sign-preserving unary kernel. P is kept. Never touched stays never touched, whatever the kernel wrote. Touched → 0 becomes +0. This is LUT9's presence rule for any kernel; `lift_odd` is bit-identical to `simd::lut9` for random odd tables (tested).
 - even: `lift_even(x, mag)`. P = touched.
 - xor: `lift_xor(a, b, lo, hi)`. Binary multiplicative kernel with exact 16-bit result `hi·256+lo`. P = ¬(P_a ⊕ P_b) on both-touched. Never touched absorbs. Zero → +0. A result above 255 is a carry lane, exact in the byte planes. Precondition (documented, `debug_assert`): the kernel writes 0 where either input is never touched. This holds for every multiplicative kernel, because the never-touched code is a zero magnitude.
-- order (cmp/min/max/clamp): not built; next candidate.
+- order: `cmp_pm` → `PmOrder { lt, le, eq, ge, gt, comparable }`. Sign-magnitude orders like an IEEE float: positives by magnitude, negatives REVERSED (larger magnitude is smaller), every negative below `+0`. Comparing raw codewords as unsigned numbers orders the negatives backwards. There is no `-0` value (that code is never touched), so `+0` is the only zero. Never touched is unordered (NaN-like): all relations false, `comparable` says which lanes were compared. `min_pm`/`max_pm` ignore never touched (IEEE `minimumNumber`/`maximumNumber`); `clamp_pm` keeps a never-touched `x` never touched (a bound is not a value for `x`).
+
+Rounding everywhere (div, shr, avg, div_const) is read from Codec8's own `div_round` (what it returns for 1/2 and 3/2), so TiesAway, TiesEven and Floor mean exactly what Codec8 means. On a magnitude Floor is truncation toward zero. A zero result is always `+0`: `mean(-1, +0) = -0.5` is `-1` under TiesAway and `+0` under TiesEven and Floor, never the never-touched code.
 
 `mul_pm` is `lift_xor` over `U16x32` widen + `mullo`.
 
@@ -46,18 +48,18 @@ Columns: op | status | realization (existing words) | never-touched | zero | ran
 | ADD | EXISTS | `add_pm`: saturating_add / max-min diff + `mask_blend` | identity | touched zero → +0 | carry mask where exact \|sum\| > 255; byte saturated | `PmSum::lane` reports `Escaped` |
 | SUB | EXISTS | `sub_pm = add_pm(a, neg_pm(b))` | identity | as ADD | as ADD | no separate subtractor |
 | MUL | NEW (this PR) | `mul_pm`: `U16x32::from_u8x64_lo/hi` + `mullo` + `shr/shl` + `pack_saturate_u8` + U8x64 masks | ABSORBS | touched zero product → +0 | exact always (max 65 025 fits u16); kept as two byte planes `(lo, hi)`; carry mask where \|p\| > 255 | polarity ¬(P_a ⊕ P_b) |
-| SQUARE | COMPOSABLE | `mul_pm(x, x)` | absorbs | +0 | exact, max 65 025 | positive by construction |
-| ABS | COMPOSABLE, not built | magnitude unchanged, `pos = touched(x)` | fixed point | +0 | ±255 | one OR; not worth a function |
-| ReLU | COMPOSABLE, not built | negative lanes → `mag = mask_blend(neg, mag, 0)`, `pos \|= neg` where neg = `!pos & touched` | fixed point | negative → +0 | 0..255 | — |
-| CMP (lt/le/eq) | COMPOSABLE, not built; next candidate | over masks: both positive: M_a < M_b; both negative: M_a > M_b; mixed: by polarity; +0 sits between -1 and +1 | undefined: report a separate "comparable" mask = touched(a) & touched(b) | +0 is the only zero | — | the order key is (P, P ? M : 255-M); no new primitive needed |
-| MIN/MAX | COMPOSABLE via CMP + `mask_blend` + pos blend | NaN-like or skip: must be declared (open) | — | — | — | — |
-| CLAMP | COMPOSABLE via MIN/MAX | — | — | — | — | — |
+| SQUARE | BUILT (`square_pm`) | `mul_pm(x, x)` | absorbs | +0 | exact, max 65 025 | positive by construction |
+| ABS | BUILT (`abs_pm`) | magnitude unchanged, `pos = touched(x)` | fixed point | +0 | ±255 | one OR; not worth a function |
+| ReLU | BUILT (`relu_pm`) | negative lanes → `mag = mask_blend(neg, mag, 0)`, `pos \|= neg` where neg = `!pos & touched` | fixed point | negative → +0 | 0..255 | — |
+| CMP (lt/le/eq/ge/gt) | BUILT (`cmp_pm`) | over masks: both positive: M_a < M_b; both negative: M_a > M_b; mixed: by polarity; +0 sits between -1 and +1 | undefined: report a separate "comparable" mask = touched(a) & touched(b) | +0 is the only zero | — | the order key is (P, P ? M : 255-M); no new primitive needed |
+| MIN/MAX | BUILT (`min_pm`, `max_pm`) via CMP + `mask_blend` + pos select | ignored (IEEE minimumNumber/maximumNumber) | — | — | — | — |
+| CLAMP | BUILT (`clamp_pm`) via MIN/MAX | x never touched stays never touched | — | — | — | — |
 | DIV (variable d) | BUILT (`div_pm`) | `lift_xor` over Codec8 `Rounding::div_round(M_a·k, M_b)`, k in 1..=257 | absorbs | d = +0 goes to a separate `by_zero` mask; refused lanes hold +0 bytes, never the never-touched code | exact 16-bit result per `lift_xor`; result at scale s_a/(s_b·k) | polarity ¬(P_a ⊕ P_b); per-lane u128 division in the reused contract (see Section 6) |
-| DIV (constant d) | COMPOSABLE, verified offline | `U16x32::mul_high` by `ceil(2^16/d)`; d = 1 is the identity | absorbs | — | exact floor for every n < 256 and 2 ≤ d ≤ 255 (exhaustive check, all 65 280 cases) | equals `div_pm::<Floor>(·,·,1)`; would be the vector realization for k = 1. NOT exact for 16-bit products (4 284 026 failures over n ≤ 65 025), so requantizing a product needs its own magic/shift |
-| REM | DEFERRED | after DIV; convention must be declared (truncation: remainder takes the dividend's polarity) | — | — | — | — |
+| DIV (constant d) | BUILT (`div_const_pm::<R>`), equal to `div_pm::<R>(·,·,1)` for every d, sign and mode (tested) | `U16x32::mul_high` by `ceil(2^16/d)`; d = 1 is the identity | absorbs | — | exact floor for every n < 256 and 2 ≤ d ≤ 255 (exhaustive check, all 65 280 cases) | equals `div_pm::<Floor>(·,·,1)`; would be the vector realization for k = 1. NOT exact for 16-bit products (4 284 026 failures over n ≤ 65 025), so requantizing a product needs its own magic/shift |
+| REM | BUILT (`rem_pm`) | truncating: the remainder takes the dividend's polarity, as Rust `%` | — | — | — | — |
 | MUL_ADD element-wise `acc[i] += a[i]*b[i]` | GAP | products are exact u16 (`mul_pm` planes) but the facade has no u16 → i32/u32 widening word (`from_u16x32_lo/hi` does not exist; harvest of simd_avx512/avx2/scalar) | — | — | i32 holds 33 025 worst-case products (65 025 · k < 2^31) without any check | smallest missing primitive; lives in `src/simd_*.rs`, needs coordination before editing |
 | MUL_ADD horizontal (weighted dot) | EXISTS | `I32x16::dot4_u8_i8_add_masked` twice (pos/neg plane) for \|w\| ≤ 127 or w = -128; "B scan" (low7/top split, 4 masked byte-dots) for full ±255 × ±255, `examples/u9_head_to_head/kernels.rs` | caller reads the plane; P=0,M=0 contributes 0 | — | 16 448 calls per i32 accumulator before wrap | measured in turbovec9-u9-head-to-head.md |
-| REDUCE (sum) | EXISTS | masked byte-dot with weight 1, or positive/negative tallies | — | — | — | — |
+| REDUCE (sum) | BUILT (`sum_pm`, exact i32 via `sum_bytes_u64` of the positive and negative parts) | masked byte-dot with weight 1, or positive/negative tallies | — | — | — | — |
 | LUT9 (odd f) | EXISTS | `simd::lut9` | preserved | nonzero → 0 becomes +0 | 0..255 | table[0] must be 0 |
 | even f (\|x\|-like, x²-like) | COMPOSABLE | `lut_u8` on magnitude, `pos = touched` | preserved | +0 | — | built as the law `lift_even` |
 | rectifying f | COMPOSABLE | `lut_u8` + ReLU mask | — | — | — | — |
@@ -70,12 +72,12 @@ Columns: op | status | realization (existing words) | never-touched | zero | ran
 | `saturating_add`, `saturating_sub`, `simd_max/min` (as difference) | additive | `add_pm`/`sub_pm`/`neg_pm` | exists |
 | `U16x32` widen + `mullo` (U8 `Mul` wraps → refused) | xor | `mul_pm` | new |
 | Codec8 `Rounding::div_round` (no vector integer division exists) | xor | `div_pm` | new |
-| `U16x32::mul_high` by ⌈2¹⁶/d⌉, constant d, u8 dividend | xor | = `div_pm::<Floor>(·,·,1)` | composable, verified offline |
-| `pairwise_avg` | additive | same sign: `pairwise_avg(ma, mb)`; opposite: `pairwise_avg(hi − lo, 0)` → ties-away signed mean, never carries | composable, not built |
-| `shr_epi16`/`shl_epi16` (+ byte mask), `lut_u8`, `low/high_nibbles` | odd | `lift_odd` (shr = truncation toward 0; shl carries) | law built |
+| `U16x32::mul_high` by ⌈2¹⁶/d⌉ + `mullo` remainder, constant d | xor | `div_const_pm::<R>` = `div_pm::<R>(·,·,1)` | built |
+| `pairwise_avg` | additive | `avg_pm::<R>`: same sign `pairwise_avg(ma, mb)`, opposite `pairwise_avg(hi − lo, 0)`, then the dropped half rounded by R; never carries | built |
+| `shr_epi16`/`shl_epi16` (+ byte mask), `lut_u8`, `low/high_nibbles` | odd | `lift_odd`; `shr_pm::<R>` for `x / 2^s` rounded by R; shl is `mul_pm` by `+2^s` | built |
 | `lut_u8` with an even function | even | `lift_even` | law built |
-| `cmpeq_mask`, `cmpgt_mask`, `simd_min/max`, `reduce_min/max` | order | cmp/min/max/clamp/argmax; never touched → separate "comparable" mask | next candidate |
-| `sum_bytes_u64` (`reduce_sum` wraps u8 → refused) | additive fold | Σ = sum_bytes_u64(positive part) − sum_bytes_u64(negative part), exact u64 | composable |
+| `cmpeq_mask`, `cmpgt_mask`, `simd_min/max`, `reduce_min/max` | order | `cmp_pm`, `min_pm`, `max_pm`, `clamp_pm`; never touched → `comparable` mask | built (argmax not built) |
+| `sum_bytes_u64` (`reduce_sum` wraps u8 → refused) | additive fold | `sum_pm`: Σ positive part − Σ negative part, exact | built |
 | `mask_blend`, `movemask` | routing | used by every law | — |
 | `shuffle/permute_bytes`, `unpack_*`, `nibble_popcount_lut` | none (byte moves) | would need the P bit moved identically; no bit-permute word | refused as arithmetic |
 | wrapping `Add`/`Sub`/`Mul`, bitwise ops on magnitudes | none | not exact / not numeric over signed values | refused |
@@ -176,14 +178,58 @@ Existing Abakus column counters (`u9-abacus-probe.md`) cover bit-plane tallies, 
 - Relation to this work: the B scan (`u9_head_to_head`) is the horizontal ±255×±255 dot; `mul_pm` is the element-wise product. Neither says anything about recall. Retrieval recall and arithmetic exactness stay separate criteria (head-to-head § "What this means for TurboVec-U9": SM9 46.0 dB vs Lloyd-Max IDs 49.9 dB, probe-local).
 - Open fruit (blackboard U6): migrate the B scan's `bits_as_i8` store/load (`examples/u9_head_to_head/kernels.rs:228`; `u9_abacus/anchor.rs:38,103`) to `reinterpret_as_i8(ReinterpretBits)` and re-measure.
 
-## Section 10: Open items
+## Section 10: Second pass (2026-12-05): order law and the rest
 
-1. Order law (`cmp_pm` / min / max / clamp). Decide the never-touched policy first.
-2. u16 → i32 widening word for element-wise exact MAC (`src/simd_*.rs`). Coordinate on EXO-50 before editing.
-3. Vector div for k = 1 via `mul_high` + remainder ties.
-4. `avg_pm` (`pairwise_avg`, never carries).
-5. B-scan migration to `ReinterpretBits`.
-6. Carry-density sweep and an equal-semantics SIMD signed baseline.
-7. REM convention.
-8. NEON/wasm timing on hardware.
-9. LG bridge W5 (lance-graph).
+Tests: `tests/mul_pm.rs` now has 17 tests, each against an independent oracle (i32 arithmetic, or an f64 rational with the stated signed rounding, exact at these sizes):
+
+- `cmp_pm` over all 512² pairs (lt/le/eq/ge/gt/comparable vs i32 order; negative pairs exercised).
+- `min_pm`/`max_pm` over all pairs vs minimumNumber/maximumNumber.
+- `clamp_pm`: every x × a 31 × 31 grid of bounds.
+- `abs_pm`, `relu_pm`, `square_pm` over every codeword.
+- `shr_pm` for s = 0..=8 × three modes.
+- `avg_pm` over all pairs × three modes, including that -0.5 goes to -1 under TiesAway and to +0 otherwise.
+- `rem_pm` over all pairs vs Rust `%`.
+- `div_const_pm` vs `div_pm` for all 256 divisors × both signs × three modes. This caught a real defect before commit: the divisor `(0, negative)` is the never-touched code and must absorb, not report division by zero.
+- `sum_pm` on 2000 random blocks, plus 64 × +255 (no u8 wrap).
+
+Green on AVX-512 (host), AVX2, AVX (qemu), x86-64-v2 scalar (qemu), NEON (qemu), wasm-simd128 and wasm-scalar (node).
+
+Disable runs, each red:
+
+| id | disabled |
+|---|---|
+| E1 | negative flip removed (negatives ordered by raw magnitude) |
+| E2 | never touched made comparable |
+| E3 | max takes no value over never touched |
+| E4 | clamp lets a bound fabricate a value |
+| E5 | avg has no +0 canonicalization (-0.5 becomes never touched) |
+| E6 | TiesEven parity ignored |
+| E7 | shr keeps bits from the neighbouring byte |
+| E8 | div_const tie test off |
+| E9 | rem takes the xor sign |
+| E10 | sum adds negatives |
+
+Timing, ns per 64 lanes, same host and setup as Section 6, two passes each:
+
+| op | AVX-512 | AVX2 |
+|---|---|---|
+| `cmp_pm` | 12.7 | 6.7 – 10.6 |
+| `max_pm` | 13.9 – 14.1 | 8.3 – 12.3 |
+| `shr_pm` (s = 3) | 14.1 – 14.4 | 29.4 – 30.6 |
+| `avg_pm` | 24.2 – 24.7 | 62.7 – 104.8 |
+| `div_const_pm` (d = -7) | 13.9 – 14.2 | 15.8 – 23.0 |
+| `rem_pm` (per-position `%`) | 163 – 165 | 130 – 157 |
+| `div_pm` (per-position u128 `div_round`) | 561 – 595 | 551 – 569 |
+
+`div_const_pm` is about 40× faster than `div_pm` for the same results. `avg_pm` on AVX2 is the outlier; the array-backed AVX2 `U8x64` (facet-stride burn-down list) is the likely cause and was not profiled.
+
+## Section 11: Open items
+
+1. u16 → i32 widening word for the element-wise exact MAC (`acc[i] += a[i]·b[i]`): the only operation without a facade realization. It lives in `src/simd_*.rs` (every backend), coordinated on EXO-50 before editing.
+2. Vector `rem` (via `div_const_pm`'s quotient for a constant divisor) and a vector `div_pm` for variable divisors (a per-divisor magic is a per-position table read).
+3. `argmax`/`argmin` over a block.
+4. B-scan migration to `ReinterpretBits` (blackboard U6).
+5. Carry-density sweep and an equal-semantics SIMD signed baseline.
+6. `avg_pm` on AVX2.
+7. NEON/wasm timing on hardware (correctness only so far).
+8. LG bridge W5 (lance-graph).

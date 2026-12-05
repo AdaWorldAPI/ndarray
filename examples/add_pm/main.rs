@@ -105,6 +105,39 @@ fn div_lib(a: Pm, b: Pm) -> (Pm, u64) {
     (Pm { mag: lo, pos }, by_zero)
 }
 
+fn lib(x: Pm) -> ndarray::hpc::abakus::pm::Pm {
+    ndarray::hpc::abakus::pm::Pm { mag: x.mag, pos: x.pos }
+}
+fn back(x: ndarray::hpc::abakus::pm::Pm) -> Pm {
+    Pm { mag: x.mag, pos: x.pos }
+}
+fn cmp_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    let o = ndarray::hpc::abakus::pm::cmp_pm(lib(a), lib(b));
+    (a, o.lt() ^ o.gt() ^ o.eq())
+}
+fn max_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    (back(ndarray::hpc::abakus::pm::max_pm(lib(a), lib(b))), 0)
+}
+fn avg_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::codec8::TiesEven;
+    (back(ndarray::hpc::abakus::pm::avg_pm::<TiesEven>(lib(a), lib(b))), 0)
+}
+fn shr_lib(a: Pm, _b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::codec8::TiesEven;
+    (back(ndarray::hpc::abakus::pm::shr_pm::<TiesEven>(lib(a), 3)), 0)
+}
+fn div_const_lib(a: Pm, _b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::codec8::TiesEven;
+    let q = ndarray::hpc::abakus::pm::div_const_pm::<TiesEven>(lib(a), 7, false);
+    let (lo, _, pos, z) = q.into_byte_planes();
+    (Pm { mag: lo, pos }, z)
+}
+fn rem_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    let q = ndarray::hpc::abakus::pm::rem_pm(lib(a), lib(b));
+    let (lo, _, pos, z) = q.into_byte_planes();
+    (Pm { mag: lo, pos }, z)
+}
+
 fn main() {
     if cfg!(debug_assertions) {
         eprintln!("release build only");
@@ -128,5 +161,11 @@ fn main() {
         time("mul magnitudes only (no polarity glue)", &a, &b, mul_mag_only);
         time("mul_decoded (decode -> i32 -> encode)", &a, &b, mul_decoded);
         time("div_pm (TiesEven, k = 1, per-position div_round)", &a, &b, div_lib);
+        time("div_const_pm (TiesEven, d = -7, no division)", &a, &b, div_const_lib);
+        time("rem_pm (per-position u8 %)", &a, &b, rem_lib);
+        time("cmp_pm", &a, &b, cmp_lib);
+        time("max_pm", &a, &b, max_lib);
+        time("avg_pm (TiesEven)", &a, &b, avg_lib);
+        time("shr_pm (TiesEven, s = 3)", &a, &b, shr_lib);
     }
 }

@@ -1,3 +1,12 @@
+## 2026-12-05 — RESULT: D-CODEC9-CLOSURE-0 second pass, the order law and the rest of P × M
+
+`cmp_pm` (sign-magnitude order like IEEE: negatives reversed; never touched unordered), `min_pm`/
+`max_pm` (never touched ignored, maximumNumber), `clamp_pm`, `abs_pm`, `relu_pm`, `square_pm`,
+`shr_pm::<R>`, `avg_pm::<R>`, `rem_pm`, `div_const_pm::<R>`, `sum_pm`. Rounding mode read from Codec8's
+`div_round`; zero result always +0. tests/mul_pm.rs 17/17 on v4, v3, avx, v2, aarch64-qemu, wasm,
+wasm-scalar; disables E1–E10 red. Defect caught by the div_const vs div_pm cross-check: divisor
+(0, negative) is never touched, not +0. Remaining gap: u16→i32 widening for element-wise MAC.
+
 ## 2026-12-05 — RESULT: D-CODEC9-CLOSURE-0 (EXO-535), polarity laws + mul_pm + div_pm
 
 Branch `claude/codec9-closure-mul-pm`. Doc `.claude/knowledge/codec9-closure-matrix.md`.
