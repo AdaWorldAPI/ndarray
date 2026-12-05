@@ -96,6 +96,15 @@ fn mul_decoded(a: Pm, b: Pm) -> (Pm, u64) {
     )
 }
 
+/// `div_pm` (TiesEven, k = 1) from the library.
+fn div_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::abakus::pm as lib;
+    use ndarray::hpc::codec8::TiesEven;
+    let q = lib::div_pm::<TiesEven>(lib::Pm { mag: a.mag, pos: a.pos }, lib::Pm { mag: b.mag, pos: b.pos }, 1);
+    let (lo, _, pos, by_zero) = q.into_byte_planes();
+    (Pm { mag: lo, pos }, by_zero)
+}
+
 fn main() {
     if cfg!(debug_assertions) {
         eprintln!("release build only");
@@ -118,5 +127,6 @@ fn main() {
         time("mul_pm (in place, library)", &a, &b, mul_lib);
         time("mul magnitudes only (no polarity glue)", &a, &b, mul_mag_only);
         time("mul_decoded (decode -> i32 -> encode)", &a, &b, mul_decoded);
+        time("div_pm (TiesEven, k = 1, per-position div_round)", &a, &b, div_lib);
     }
 }

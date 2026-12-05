@@ -230,13 +230,21 @@ pub fn lift_even(x: Pm, mag: U8x64) -> Pm {
 /// touched inputs is `+0`; a result above 255 is a carry lane, saturated in
 /// the [`Pm`] view and exact in the byte planes. [`mul_pm`] and [`div_pm`]
 /// are this law over the U16 multiply and the Codec8 division.
+///
+/// Precondition: the kernel's result is 0 on every lane where either input
+/// is never touched. Every multiplicative kernel has it, because the
+/// never-touched code is a zero magnitude and `f(0, y) = f(x, 0) = 0`
+/// (division writes 0 for a zero divisor). It is checked in debug builds.
 #[inline(always)]
 pub fn lift_xor(a: Pm, b: Pm, lo: U8x64, hi: U8x64) -> PmProduct {
     let zero = U8x64::splat(0);
     let both = touched(a) & touched(b);
-    let lo = U8x64::mask_blend(both, zero, lo);
-    let hi = U8x64::mask_blend(both, zero, hi);
-    let carry = !hi.cmpeq_mask(zero);
+    debug_assert_eq!(
+        !both & !(lo.cmpeq_mask(zero) & hi.cmpeq_mask(zero)),
+        0,
+        "lift_xor: the kernel wrote a non-zero result on a never-touched lane"
+    );
+    let carry = !hi.cmpeq_mask(zero) & both;
     let mag = U8x64::mask_blend(carry, lo, U8x64::splat(255));
     let pos = both & (!(a.pos ^ b.pos) | mag.cmpeq_mask(zero));
     PmProduct {

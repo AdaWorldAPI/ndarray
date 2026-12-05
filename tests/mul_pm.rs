@@ -207,7 +207,7 @@ fn odd_law_matches_lut9_for_any_odd_table() {
             s ^= s << 13;
             s ^= s >> 7;
             s ^= s << 17;
-            *t = (s % 4) as u8 * (s >> 8) as u8 % 7; // many zeros
+            *t = ((s % 4) as u8).wrapping_mul((s >> 8) as u8) % 7; // many zeros
         }
         for chunk in (0..512u16).collect::<Vec<_>>().chunks(64) {
             let x = unary_block(chunk);
