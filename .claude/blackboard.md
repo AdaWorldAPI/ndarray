@@ -16,6 +16,13 @@ Branch `claude/codec-wide-probe`, probe `examples/codec_wide`, note `.claude/kno
 - Gate 2: the split crosswise product is exact (every pair, both widths) but 2.4–6.1× native `u16` on AVX-512 and 5–18× on AVX2. REFUSED as the compute form; it stays open as a storage form if bandwidth-bound (80/88 B vs 136 B), unmeasured.
 - Disables W1–W5 are red.
 
+## 2026-12-05 — RESULT: carry-density sweep (EXO-535 §11 item 5)
+
+Branch `claude/codec9-carry-density`, probe `examples/carry_density`.
+- Sparse carry escalation (`add_pm` lanes, escape per carried lane) never beats the dense `PmMac` fold. The gap is 2.8–3.5× at zero carries and 6–10× at a 46 % lane-carry rate, on AVX-512 and AVX2.
+- The sparse arm is REFUSED for sum folds. Use `PmMac` / `PmMacWide`.
+- Disables C1–C4 are red. Detail: closure matrix §14.
+
 ## 2026-12-05 — RESULT: vector div_pm / rem_pm (EXO-535 §11 item 2)
 
 Branch `claude/codec9-vector-div`.

@@ -91,6 +91,11 @@ path = "examples/add_mul/main.rs"
 required-features = ["std"]
 
 [[example]]
+name = "carry_density"
+path = "examples/carry_density/main.rs"
+required-features = ["std"]
+
+[[example]]
 name = "codec_wide"
 path = "examples/codec_wide/main.rs"
 required-features = ["std"]
