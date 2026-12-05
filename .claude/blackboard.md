@@ -1,3 +1,14 @@
+## 2026-12-05 — RESULT: ADD_MUL (EXO-535, after #445)
+
+Element-wise exact MAC: `abakus::pm::{PmMac, PmMacWide, PmMacSum, MAC_STEPS}`, plus `PmDivisor`. The
+widening is three same-width reinterprets in src/simd.rs (ReinterpretBits pattern, no backend file);
+products read as u16 then u32 lanes, no convert/shuffle/byte planes. Strategy probe examples/add_mul:
+A signed i32 6.2–6.4 / 16–21 ns per step (v4/v3), B PmMac 6.6–6.9 / 20–22, C sign-magnitude u32
+12.7 / 72–84, D positional tallies 10.7 / 28–30, E scalar 43 / 570–610; all exact. B kept: 2× bound,
+i64 cancellation, no sign mask. PmDivisor (cold reciprocal) measured no faster than a run-time
+divisor; the 2× is compile-time folding. tests/add_mul_pm.rs 12/12 on every arm (wasm: 3
+should_panic ignored); disables F1–F8 red (F5 needed a one-sided test).
+
 ## 2026-12-05 — RESULT: D-CODEC9-CLOSURE-0 second pass, the order law and the rest of P × M
 
 `cmp_pm` (sign-magnitude order like IEEE: negatives reversed; never touched unordered), `min_pm`/
