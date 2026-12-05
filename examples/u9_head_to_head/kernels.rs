@@ -19,7 +19,7 @@
 
 #![allow(dead_code)]
 
-use ndarray::simd::{F32x16, I32x16, I8x64, U16x32, U8x64};
+use ndarray::simd::{F32x16, I32x16, I8x64, ReinterpretBits, U16x32, U8x64};
 
 /// One operand block: 64 magnitudes and the positive plane.
 #[derive(Clone, Copy)]
@@ -220,22 +220,17 @@ impl Default for AccA {
 /// `i32::MAX`. The flush sums the 16 lanes in `i64`.
 pub const B_FLUSH_BLOCKS: usize = 16_384;
 
-/// Facade gap: the bytes of `v` as `I8x64`, every bit kept. `ndarray::simd`
-/// has no `U8x64 -> I8x64` reinterpretation; this stand-in stores the 64
-/// bytes and loads them back (no shuffle, no arithmetic). The probe needs it
-/// only to type `low7` and `top` for the byte-dot's signed operand.
-#[inline(always)]
-pub fn bits_as_i8(v: U8x64) -> I8x64 {
-    I8x64::from_array(v.to_array().map(|b| i8::from_ne_bytes([b])))
-}
-
 /// B's operands for one block pair: the negative-product plane (XOR of the
 /// presence planes) and `|b|` split by AND / XOR into `low7` and `top`.
 #[inline(always)]
 pub fn prepare_b(a: Block, b: Block) -> (u64, I8x64, I8x64) {
     let low7 = b.mag & U8x64::splat(0x7F);
     let top = b.mag ^ low7;
-    (a.positive ^ b.positive, bits_as_i8(low7), bits_as_i8(top))
+    (
+        a.positive ^ b.positive,
+        low7.reinterpret_as_i8(ReinterpretBits),
+        top.reinterpret_as_i8(ReinterpretBits),
+    )
 }
 
 /// Sum of the 16 lanes in `i64`: the lanes are stored and each one is read
@@ -331,8 +326,8 @@ impl QueryB {
         let low7 = q.mag & U8x64::splat(0x7F);
         let top = q.mag ^ low7;
         Self {
-            low7: bits_as_i8(low7),
-            top: bits_as_i8(top),
+            low7: low7.reinterpret_as_i8(ReinterpretBits),
+            top: top.reinterpret_as_i8(ReinterpretBits),
             positive: q.positive,
         }
     }
