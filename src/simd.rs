@@ -1226,6 +1226,40 @@ impl U32x16 {
         // bit pattern is a valid value of both.
         I32x16::from_array(unsafe { core::mem::transmute::<[u32; 16], [i32; 16]>(self.to_array()) })
     }
+
+    /// Reinterpret the 16 `u32` lanes as 32 `u16` lanes, bit for bit, in the
+    /// target's byte order: the inverse of [`U16x32::reinterpret_as_u32x16`].
+    /// See [`ReinterpretBits`].
+    ///
+    /// ```
+    /// use ndarray::simd::{ReinterpretBits, U32x16};
+    /// let w = U32x16::splat(0x0001_0001).reinterpret_as_u16x32(ReinterpretBits);
+    /// assert_eq!(w.to_array(), [1u16; 32]);
+    /// ```
+    #[inline(always)]
+    pub fn reinterpret_as_u16x32(self, _intent: ReinterpretBits) -> U16x32 {
+        // SAFETY: `[u32; 16]` and `[u16; 32]` have the same size, and every
+        // bit pattern is a valid value of both.
+        U16x32::from_array(unsafe { core::mem::transmute::<[u32; 16], [u16; 32]>(self.to_array()) })
+    }
+}
+
+impl I32x16 {
+    /// Reinterpret the 16 `i32` lanes as `u32`, bit for bit: the inverse of
+    /// [`U32x16::reinterpret_as_i32x16`]. See [`ReinterpretBits`]; `-1`
+    /// becomes `u32::MAX`.
+    ///
+    /// ```
+    /// use ndarray::simd::{I32x16, ReinterpretBits};
+    /// let v = I32x16::splat(-1).reinterpret_as_u32x16(ReinterpretBits);
+    /// assert_eq!(v.to_array(), [u32::MAX; 16]);
+    /// ```
+    #[inline(always)]
+    pub fn reinterpret_as_u32x16(self, _intent: ReinterpretBits) -> U32x16 {
+        // SAFETY: `[i32; 16]` and `[u32; 16]` have the same size, and every
+        // bit pattern is a valid value of both.
+        U32x16::from_array(unsafe { core::mem::transmute::<[i32; 16], [u32; 16]>(self.to_array()) })
+    }
 }
 
 // ============================================================================
