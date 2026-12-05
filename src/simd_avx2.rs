@@ -3596,8 +3596,8 @@ impl I32x16 {
         unsafe {
             let p = self.0.as_ptr() as *const __m256i;
             F32x16(
-                f32x8(_mm256_cvtepi32_ps(_mm256_loadu_si256(p))),
-                f32x8(_mm256_cvtepi32_ps(_mm256_loadu_si256(p.add(1)))),
+                crate::simd_avx512::F32x8(_mm256_cvtepi32_ps(_mm256_loadu_si256(p))),
+                crate::simd_avx512::F32x8(_mm256_cvtepi32_ps(_mm256_loadu_si256(p.add(1)))),
             )
         }
     }
