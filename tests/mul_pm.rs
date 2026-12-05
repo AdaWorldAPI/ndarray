@@ -113,3 +113,147 @@ fn exact_is_some_without_carry() {
     assert_eq!(e.mag.to_array()[..2], [225, 9]);
     assert_eq!(e.pos & 0b11, 0b11, "x · x is positive");
 }
+
+// ── div_pm: Codec8's u8 division contract × the xor law ──────────────────
+
+use ndarray::hpc::abakus::pm::{div_pm, lift_even, lift_odd};
+use ndarray::hpc::codec8::{Floor, Rounding, TiesAway, TiesEven};
+
+/// Independent oracle: the signed rational `x * k / y` in f64 (exact here:
+/// |x * k| <= 65_535 and ties at .5 are representable), rounded with the
+/// signed rule the contract claims: ties away, ties to even, or truncation
+/// toward zero for `Floor`.
+fn div_oracle(x: i32, y: i32, k: i32, mode: u8) -> i64 {
+    let v = f64::from(x * k) / f64::from(y);
+    (match mode {
+        0 => v.round(),
+        1 => v.round_ties_even(),
+        _ => v.trunc(),
+    }) as i64
+}
+
+fn check_div<R: Rounding>(mode: u8, k: u16) -> (usize, usize) {
+    let (mut by_zero, mut carried) = (0, 0);
+    for codes in all_pairs() {
+        let a = block_of(&codes.iter().map(|p| p.0).collect::<Vec<_>>());
+        let b = block_of(&codes.iter().map(|p| p.1).collect::<Vec<_>>());
+        let q = div_pm::<R>(a, b, k);
+        for (i, &(ca, cb)) in codes.iter().enumerate() {
+            let ctx = format!("mode {mode} k {k} codes {ca:#x} {cb:#x}");
+            match (value(ca), value(cb)) {
+                (None, _) | (_, None) => {
+                    assert_eq!(q.lane(i), PmLane::NeverTouched, "{ctx}: absorbs");
+                    assert_eq!(q.by_zero() >> i & 1, 0, "{ctx}");
+                }
+                (Some(_), Some(0)) => {
+                    by_zero += 1;
+                    assert_eq!(q.by_zero() >> i & 1, 1, "{ctx}: by zero");
+                    assert_eq!(q.wide(i), None, "{ctx}");
+                    assert_eq!(q.lane(i), PmLane::Escaped, "{ctx}");
+                    let (_, _, pos, _) = q.into_byte_planes();
+                    assert_eq!(pos >> i & 1, 1, "{ctx}: a refused lane is never the never-touched code");
+                }
+                (Some(x), Some(y)) => {
+                    let want = div_oracle(x, y, i32::from(k), mode);
+                    assert_eq!(q.wide(i), Some(PmWide::Exact(want as i32)), "{ctx}");
+                    let over = want.abs() > 255;
+                    carried += usize::from(over);
+                    assert_eq!(q.carry() >> i & 1 == 1, over, "{ctx}: carry");
+                    if want == 0 {
+                        let (_, _, pos, _) = q.into_byte_planes();
+                        assert_eq!(pos >> i & 1, 1, "{ctx}: zero quotient is +0");
+                    }
+                }
+            }
+        }
+    }
+    (by_zero, carried)
+}
+
+#[test]
+fn div_matches_the_signed_oracle_for_every_rounding_and_scale() {
+    for k in [1u16, 255, 257] {
+        let r = [check_div::<TiesAway>(0, k), check_div::<TiesEven>(1, k), check_div::<Floor>(2, k)];
+        for (by_zero, carried) in r {
+            assert_eq!(by_zero, 511, "every touched dividend over +0");
+            assert_eq!(carried == 0, k == 1, "k = 1 never carries; k = 255/257 does");
+        }
+    }
+}
+
+#[test]
+fn floor_truncates_toward_zero_and_ties_differ() {
+    let a = block_of(&[0x007, 0x107, 0x005]); // -7, +7, -5
+    let b = block_of(&[0x102, 0x102, 0x102]); // +2
+    assert_eq!(div_pm::<Floor>(a, b, 1).lane(0), PmLane::Exact(-3));
+    assert_eq!(div_pm::<TiesAway>(a, b, 1).lane(0), PmLane::Exact(-4));
+    assert_eq!(div_pm::<TiesEven>(a, b, 1).lane(2), PmLane::Exact(-2), "-2.5 to even");
+    assert_eq!(div_pm::<TiesAway>(a, b, 1).lane(2), PmLane::Exact(-3));
+}
+
+// ── the unary laws, over arbitrary U8 kernels ─────────────────────────────
+
+fn unary_block(codes: &[u16]) -> Pm {
+    block_of(codes)
+}
+
+#[test]
+fn odd_law_matches_lut9_for_any_odd_table() {
+    // a few deterministic tables with table[0] = 0
+    let mut s = 0x9E37_79B9_7F4A_7C15u64;
+    for _ in 0..8 {
+        let mut table = [0u8; 256];
+        for t in table.iter_mut().skip(1) {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            *t = (s % 4) as u8 * (s >> 8) as u8 % 7; // many zeros
+        }
+        for chunk in (0..512u16).collect::<Vec<_>>().chunks(64) {
+            let x = unary_block(chunk);
+            let mut mags = x.mag.to_array();
+            let mut out = [0u8; 64];
+            let mut out_p = [0u64; 1];
+            ndarray::simd::lut9(&mags, &[x.pos], &table, &mut out, &mut out_p);
+            for m in &mut mags {
+                *m = table[usize::from(*m)];
+            }
+            let r = lift_odd(x, U8x64::from_array(mags));
+            assert_eq!((r.mag.to_array(), r.pos), (out, out_p[0]), "lift_odd == lut9");
+        }
+    }
+}
+
+#[test]
+fn odd_law_over_a_shift_is_truncating_halving() {
+    for chunk in (0..512u16).collect::<Vec<_>>().chunks(64) {
+        let x = unary_block(chunk);
+        // a kernel that maps 0 to non-zero must not fabricate a value on ⊥
+        let k = U8x64::from_array(x.mag.to_array().map(|m| (m >> 1) | u8::from(m == 0)));
+        let half = U8x64::from_array(x.mag.to_array().map(|m| m >> 1));
+        let r = lift_odd(x, half);
+        let r1 = lift_odd(x, k);
+        for (i, &c) in chunk.iter().enumerate() {
+            let got = decode(r, i);
+            assert_eq!(got, value(c).map(|v| v / 2), "code {c:#x}"); // i32 `/` truncates
+            if value(c).is_none() {
+                assert_eq!(decode(r1, i), None, "⊥ stays ⊥ whatever the kernel writes");
+            }
+        }
+    }
+}
+
+#[test]
+fn even_law_is_non_negative_on_touched_lanes() {
+    for chunk in (0..512u16).collect::<Vec<_>>().chunks(64) {
+        let x = unary_block(chunk);
+        let r = lift_even(x, x.mag);
+        for (i, &c) in chunk.iter().enumerate() {
+            assert_eq!(decode(r, i), value(c).map(i32::abs), "code {c:#x}");
+        }
+    }
+}
+
+fn decode(x: Pm, i: usize) -> Option<i32> {
+    value(u16::from(x.mag.to_array()[i]) | u16::from(x.pos >> i & 1 == 1) << 8)
+}
