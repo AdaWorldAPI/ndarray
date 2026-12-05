@@ -254,6 +254,25 @@ impl PmProduct {
 /// The magnitudes are widened to `u16` and multiplied there; `255 * 255`
 /// fits, so the product is exact on every lane. See [`PmProduct`] for the
 /// carry lanes.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{mul_pm, Pm, PmLane, PmWide};
+/// use ndarray::simd::U8x64;
+/// let mut a = [0u8; 64];
+/// let mut b = [0u8; 64];
+/// (a[0], b[0]) = (5, 7); // -5 * +7
+/// (a[1], b[1]) = (0, 9); // +0 * -9
+/// (a[2], b[2]) = (200, 3); // +200 * +3
+/// let a = Pm { mag: U8x64::from_array(a), pos: 0b110 };
+/// let b = Pm { mag: U8x64::from_array(b), pos: 0b101 };
+/// let p = mul_pm(a, b);
+/// assert_eq!(p.lane(0), PmLane::Exact(-35));
+/// assert_eq!(p.lane(1), PmLane::Exact(0), "a touched zero product is +0");
+/// assert_eq!(p.lane(2), PmLane::Escaped);
+/// assert_eq!(p.wide(2), PmWide::Exact(600));
+/// assert_eq!(p.lane(3), PmLane::NeverTouched, "never touched absorbs");
+/// assert_eq!(p.carry(), 0b100);
+/// ```
 #[inline(always)]
 pub fn mul_pm(a: Pm, b: Pm) -> PmProduct {
     use crate::simd::U16x32;
