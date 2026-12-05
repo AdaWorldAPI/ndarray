@@ -541,7 +541,11 @@ pub fn div_pm<R: crate::hpc::codec8::Rounding>(a: Pm, b: Pm, k: u16) -> PmQuotie
     let zero = U8x64::splat(0);
     let d_zero = b.mag.cmpeq_mask(zero);
     let by_zero = touched(a) & touched(b) & d_zero;
-    let (q, _) = divrem(mode::<R>(), a.mag, b.mag, k);
+    let q = if k == 1 {
+        (divrem_table(mode::<R>(), a.mag, b.mag).0, zero)
+    } else {
+        divrem(mode::<R>(), a.mag, b.mag, k).0
+    };
     // Every zero divisor (a refusal or never touched) gets a zero quotient,
     // so `lift_xor` writes a refused lane as +0 and absorbs an absent one.
     let lo = U8x64::mask_blend(d_zero, q.0, zero);
@@ -550,6 +554,65 @@ pub fn div_pm<R: crate::hpc::codec8::Rounding>(a: Pm, b: Pm, k: u16) -> PmQuotie
         q: lift_xor(a, b, lo, hi),
         by_zero,
     }
+}
+
+/// `⌈2^16 / d⌉` for every divisor `d` in `2..=255`, low byte; 0 for `d <= 1`.
+const MAGIC_LO: [u8; 256] = magic_table(0);
+/// High byte of the same magic.
+const MAGIC_HI: [u8; 256] = magic_table(8);
+
+const fn magic_table(shift: u32) -> [u8; 256] {
+    let mut t = [0u8; 256];
+    let mut d = 2;
+    while d < 256 {
+        t[d] = ((65_536u32.div_ceil(d as u32)) >> shift) as u8;
+        d += 1;
+    }
+    t
+}
+
+/// Lane-wise `m_a / m_d` for 64 `u8` magnitudes, each with its own divisor:
+/// the quotient rounded by `mode`, and the floor remainder (meaningful only
+/// for `TowardZero`).
+///
+/// The magic `⌈2^16 / d⌉` of every lane is one table read at the position
+/// the divisor already holds ([`crate::simd::lut_u8`], the facet-stride
+/// lookup: no byte is moved to find it), then the same `mul_high` and
+/// remainder as [`PmDivisor`]. `d = 1` is the dividend itself; `d = 0` reads
+/// magic 0, quotient 0, and is left to the caller.
+#[inline(always)]
+fn divrem_table(m: Mode, a: U8x64, d: U8x64) -> (U8x64, U8x64) {
+    use crate::simd::{lut_u8, U16x32};
+    let darr = d.to_array();
+    let (mut lo, mut hi) = ([0u8; 64], [0u8; 64]);
+    lut_u8(&darr, &MAGIC_LO, &mut lo);
+    lut_u8(&darr, &MAGIC_HI, &mut hi);
+    let (lo, hi) = (U8x64::from_array(lo), U8x64::from_array(hi));
+    // The two bytes do not overlap, so the saturating add is exact.
+    let magic = |f: fn(U8x64) -> U16x32| f(lo).saturating_add(f(hi).shl(8));
+    let one = d.cmpeq_mask(U8x64::splat(1));
+    magic_divrem(m, a, d, magic(U16x32::from_u8x64_lo), magic(U16x32::from_u8x64_hi), one)
+}
+
+/// The shared body of [`PmDivisor::div`] and [`divrem_table`]: the quotient
+/// `mul_high(m_a, magic)` (exact for every `u8` dividend and `2 <= d <= 255`,
+/// the dividend itself on the lanes in `one`), the remainder
+/// `m_a - q·d`, and the rounding the remainder decides.
+#[inline(always)]
+fn magic_divrem(
+    m: Mode, a: U8x64, d: U8x64, magic_lo: crate::simd::U16x32, magic_hi: crate::simd::U16x32, one: u64,
+) -> (U8x64, U8x64) {
+    use crate::simd::U16x32;
+    let q = U16x32::from_u8x64_lo(a)
+        .mul_high(magic_lo)
+        .pack_saturate_u8(U16x32::from_u8x64_hi(a).mul_high(magic_hi));
+    let q = U8x64::mask_blend(one, q, a);
+    let qd = U16x32::from_u8x64_lo(q)
+        .mullo(U16x32::from_u8x64_lo(d))
+        .pack_saturate_u8(U16x32::from_u8x64_hi(q).mullo(U16x32::from_u8x64_hi(d)));
+    let r = a.saturating_sub(qd);
+    let d_minus_r = d.saturating_sub(r);
+    (round_up(m, q, r.cmpeq_mask(d_minus_r), r.cmpgt_mask(d_minus_r)), r)
 }
 
 /// Lane-wise `m_a · k / m_d` for 64 magnitudes: the quotient rounded by
@@ -907,8 +970,10 @@ pub fn rem_pm(a: Pm, b: Pm) -> PmQuotient {
     let zero = U8x64::splat(0);
     let both = touched(a) & touched(b);
     let by_zero = both & b.mag.cmpeq_mask(zero);
-    // `divrem` reads a zero divisor as 1, so its remainder there is already 0.
-    let (_, r) = divrem(Mode::TowardZero, a.mag, b.mag, 1);
+    // A zero divisor reads magic 0, so its quotient is 0 and its remainder
+    // would be the dividend: masked to 0.
+    let (_, r) = divrem_table(Mode::TowardZero, a.mag, b.mag);
+    let r = U8x64::mask_blend(b.mag.cmpeq_mask(zero), r, zero);
     let pos = both & (a.pos | r.cmpeq_mask(zero));
     PmQuotient {
         q: PmProduct {
@@ -1276,7 +1341,6 @@ pub struct PmDivisor<R> {
     d_mag: u8,
     d_positive: bool,
     magic: crate::simd::U16x32,
-    d16: crate::simd::U16x32,
     d8: U8x64,
     rounding: core::marker::PhantomData<R>,
 }
@@ -1295,7 +1359,6 @@ impl<R: crate::hpc::codec8::Rounding> PmDivisor<R> {
             d_mag,
             d_positive,
             magic: U16x32::splat(magic),
-            d16: U16x32::splat(u16::from(d_mag)),
             d8: U8x64::splat(d_mag),
             rounding: core::marker::PhantomData,
         }
@@ -1319,15 +1382,7 @@ impl<R: crate::hpc::codec8::Rounding> PmDivisor<R> {
         let mag = if self.d_mag == 1 {
             a.mag
         } else {
-            let q = U16x32::from_u8x64_lo(a.mag)
-                .mul_high(self.magic)
-                .pack_saturate_u8(U16x32::from_u8x64_hi(a.mag).mul_high(self.magic));
-            let qd = U16x32::from_u8x64_lo(q)
-                .mullo(self.d16)
-                .pack_saturate_u8(U16x32::from_u8x64_hi(q).mullo(self.d16));
-            let r = a.mag.saturating_sub(qd);
-            let d_minus_r = self.d8.saturating_sub(r);
-            round_up(mode::<R>(), q, r.cmpeq_mask(d_minus_r), r.cmpgt_mask(d_minus_r))
+            magic_divrem(mode::<R>(), a.mag, self.d8, self.magic, self.magic, 0).0
         };
         PmQuotient {
             q: lift_xor(a, b, mag, zero),
