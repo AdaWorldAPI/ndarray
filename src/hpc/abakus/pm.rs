@@ -538,19 +538,69 @@ impl PmQuotient {
 /// ```
 pub fn div_pm<R: crate::hpc::codec8::Rounding>(a: Pm, b: Pm, k: u16) -> PmQuotient {
     assert!((1..=257).contains(&k), "div_pm: k = {k} is outside 1..=257");
-    let by_zero = touched(a) & touched(b) & b.mag.cmpeq_mask(U8x64::splat(0));
-    let (am, bm) = (a.mag.to_array(), b.mag.to_array());
-    let q: [u16; 64] = core::array::from_fn(|i| match bm[i] {
-        0 => 0,
-        d => R::div_round(u128::from(am[i]) * u128::from(k), u128::from(d)) as u16,
-    });
-    let lo = U8x64::from_array(q.map(|v| v as u8));
-    let hi = U8x64::from_array(q.map(|v| (v >> 8) as u8));
-    // A refused lane has a zero quotient, so `lift_xor` writes it as +0.
+    let zero = U8x64::splat(0);
+    let d_zero = b.mag.cmpeq_mask(zero);
+    let by_zero = touched(a) & touched(b) & d_zero;
+    let (q, _) = divrem(mode::<R>(), a.mag, b.mag, k);
+    // Every zero divisor (a refusal or never touched) gets a zero quotient,
+    // so `lift_xor` writes a refused lane as +0 and absorbs an absent one.
+    let lo = U8x64::mask_blend(d_zero, q.0, zero);
+    let hi = U8x64::mask_blend(d_zero, q.1, zero);
     PmQuotient {
         q: lift_xor(a, b, lo, hi),
         by_zero,
     }
+}
+
+/// Lane-wise `m_a · k / m_d` for 64 magnitudes: the quotient rounded by
+/// `mode` as `(lo, hi)` byte planes, and the floor remainder (meaningful only
+/// for `TowardZero`, where the quotient is the floor). A zero divisor is read
+/// as 1; the caller masks those lanes.
+///
+/// The floor quotient is an `f32` division truncated to an integer. It is
+/// exact here: the numerator is at most `255 · 257 = 65 535` and the divisor
+/// at most 255, both exact in `f32`; a non-integer quotient is at least
+/// `1 / 255` from the next integer, and half an ulp below `2^16` is
+/// `1 / 512`. The remainder and the rounding are integer arithmetic on
+/// `u32` lanes, read in place from the `u16` lanes by the same reinterpret
+/// as [`PmMac`].
+#[inline(always)]
+fn divrem(m: Mode, a: U8x64, d: U8x64, k: u16) -> ((U8x64, U8x64), U8x64) {
+    use crate::simd::{ReinterpretBits as RB, U16x32, U32x16};
+    let d = U8x64::mask_blend(d.cmpeq_mask(U8x64::splat(0)), d, U8x64::splat(1));
+    let s16 = U32x16::splat(16);
+    // One `u32` lane of `n / d`: (rounded quotient, floor remainder).
+    let lane = |n: U32x16, d: U32x16| -> (U32x16, U32x16) {
+        let qf = n.reinterpret_as_i32x16(RB).cast_f32() / d.reinterpret_as_i32x16(RB).cast_f32();
+        let q = qf.cast_i32().reinterpret_as_u32x16(RB);
+        let r = n - q * d;
+        let two_r = r + r; // at most 508
+        let ge = (two_r + U32x16::splat(512) - d) >> U32x16::splat(9); // 2r >= d
+        let gt = (two_r + U32x16::splat(511) - d) >> U32x16::splat(9); // 2r > d
+        let up = match m {
+            Mode::Away => ge,
+            Mode::Even => {
+                let odd = q - ((q >> U32x16::splat(1)) << U32x16::splat(1));
+                gt + (ge - gt) * odd
+            }
+            Mode::TowardZero => U32x16::splat(0),
+        };
+        (q + up, r)
+    };
+    // One half of the register: 32 `u16` lanes, read as even and odd `u32`
+    // halves and put back in the same halves.
+    let half = |a: U16x32, d: U16x32| -> (U16x32, U16x32) {
+        let (n, d) = (a.mullo(U16x32::splat(k)).reinterpret_as_u32x16(RB), d.reinterpret_as_u32x16(RB));
+        let (qe, re) = lane((n << s16) >> s16, (d << s16) >> s16);
+        let (qo, ro) = lane(n >> s16, d >> s16);
+        ((qe + (qo << s16)).reinterpret_as_u16x32(RB), (re + (ro << s16)).reinterpret_as_u16x32(RB))
+    };
+    let (q_lo, r_lo) = half(U16x32::from_u8x64_lo(a), U16x32::from_u8x64_lo(d));
+    let (q_hi, r_hi) = half(U16x32::from_u8x64_hi(a), U16x32::from_u8x64_hi(d));
+    // As in `mul_pm`: bytes 0..32 from the low half, 32..64 from the high.
+    let lo = q_lo.shl(8).shr(8).pack_saturate_u8(q_hi.shl(8).shr(8));
+    let hi = q_lo.shr(8).pack_saturate_u8(q_hi.shr(8));
+    ((lo, hi), r_lo.pack_saturate_u8(r_hi))
 }
 
 // ── Rounding, read from Codec8's own contract ────────────────────────────
@@ -850,8 +900,8 @@ pub fn rem_pm(a: Pm, b: Pm) -> PmQuotient {
     let zero = U8x64::splat(0);
     let both = touched(a) & touched(b);
     let by_zero = both & b.mag.cmpeq_mask(zero);
-    let (am, bm) = (a.mag.to_array(), b.mag.to_array());
-    let r = U8x64::from_array(core::array::from_fn(|i| am[i].checked_rem(bm[i]).unwrap_or(0)));
+    let (_, r) = divrem(Mode::TowardZero, a.mag, b.mag, 1);
+    let r = U8x64::mask_blend(b.mag.cmpeq_mask(zero), r, zero);
     let pos = both & (a.pos | r.cmpeq_mask(zero));
     PmQuotient {
         q: PmProduct {
