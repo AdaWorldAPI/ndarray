@@ -91,6 +91,11 @@ path = "examples/add_mul/main.rs"
 required-features = ["std"]
 
 [[example]]
+name = "codec_wide"
+path = "examples/codec_wide/main.rs"
+required-features = ["std"]
+
+[[example]]
 name = "pm_stats"
 path = "examples/pm_stats/main.rs"
 required-features = ["std"]
