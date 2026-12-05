@@ -1190,6 +1190,11 @@ impl PmMacWide {
 /// so [`PmDivisor::div`] is multiplies and compares only. Same contract as
 /// [`div_const_pm`], which prepares and divides in one call.
 ///
+/// Measured (`examples/add_pm`): preparing once is no faster than
+/// [`div_const_pm`] with a divisor known only at run time (the setup is one
+/// integer division and a few splats per call). What is faster, about 2×, is
+/// a divisor known at compile time, which the compiler folds into either form.
+///
 /// ```
 /// use ndarray::hpc::abakus::pm::{PmDivisor, Pm, PmLane};
 /// use ndarray::hpc::codec8::TiesEven;
@@ -1205,18 +1210,7 @@ pub struct PmDivisor<R> {
     magic: crate::simd::U16x32,
     d16: crate::simd::U16x32,
     d8: U8x64,
-    mode: Mode,
     rounding: core::marker::PhantomData<R>,
-}
-
-impl core::fmt::Debug for Mode {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Mode::Away => "TiesAway",
-            Mode::Even => "TiesEven",
-            Mode::TowardZero => "Floor",
-        })
-    }
 }
 
 impl<R: crate::hpc::codec8::Rounding> PmDivisor<R> {
@@ -1235,7 +1229,6 @@ impl<R: crate::hpc::codec8::Rounding> PmDivisor<R> {
             magic: U16x32::splat(magic),
             d16: U16x32::splat(u16::from(d_mag)),
             d8: U8x64::splat(d_mag),
-            mode: mode::<R>(),
             rounding: core::marker::PhantomData,
         }
     }
@@ -1266,7 +1259,7 @@ impl<R: crate::hpc::codec8::Rounding> PmDivisor<R> {
                 .pack_saturate_u8(U16x32::from_u8x64_hi(q).mullo(self.d16));
             let r = a.mag.saturating_sub(qd);
             let d_minus_r = self.d8.saturating_sub(r);
-            round_up(self.mode, q, r.cmpeq_mask(d_minus_r), r.cmpgt_mask(d_minus_r))
+            round_up(mode::<R>(), q, r.cmpeq_mask(d_minus_r), r.cmpgt_mask(d_minus_r))
         };
         PmQuotient {
             q: lift_xor(a, b, mag, zero),
