@@ -278,13 +278,12 @@ fn run<const H: usize>(name: &str, max: u32) {
 }
 
 fn main() {
-    // The runtime feature report exists only on x86; other targets skip it.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    // The backend is chosen by `ndarray::simd`'s compile-time dispatch; report
+    // what it selected, never probe the CPU here.
     println!(
-        "# avx2={} avx512f={} avx512bw={} (runtime)",
-        std::arch::is_x86_feature_detected!("avx2"),
-        std::arch::is_x86_feature_detected!("avx512f"),
-        std::arch::is_x86_feature_detected!("avx512bw")
+        "# simd dispatch: {} f32 lanes, {} u64 lanes",
+        ndarray::simd::PREFERRED_F32_LANES,
+        ndarray::simd::PREFERRED_U64_LANES
     );
     println!(
         "# bytes per 64 lanes incl. P: split Codec10 {} / Codec11 {}, native u16 {}",

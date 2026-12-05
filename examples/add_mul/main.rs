@@ -220,12 +220,12 @@ fn main() {
         eprintln!("release build only");
         return;
     }
-    #[cfg(target_arch = "x86_64")]
+    // The backend is chosen by `ndarray::simd`'s compile-time dispatch; report
+    // what it selected, never probe the CPU here.
     println!(
-        "# avx512bw={} (runtime) built avx512bw={} avx2={}",
-        std::arch::is_x86_feature_detected!("avx512bw"),
-        cfg!(target_feature = "avx512bw"),
-        cfg!(target_feature = "avx2")
+        "# simd dispatch: {} f32 lanes, {} u64 lanes",
+        ndarray::simd::PREFERRED_F32_LANES,
+        ndarray::simd::PREFERRED_U64_LANES
     );
     // 4096 steps: below A's 33 025-step i32 bound, so every arm is exact.
     let n = 4096;
