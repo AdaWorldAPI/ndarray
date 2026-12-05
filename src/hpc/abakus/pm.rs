@@ -318,12 +318,23 @@ pub enum PmWide {
 /// product is above 255 are carry lanes; as in [`PmSum`], their byte in the
 /// [`Pm`] view is saturated and is not the result.
 #[must_use = "carry lanes hold no lane value; read them through `wide` or `into_byte_planes`"]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct PmProduct {
     lanes: Pm,
     carry: u64,
     lo: U8x64,
     hi: U8x64,
+}
+
+// Compared by bytes for the same reason as `Pm`: the `nightly-simd` `U8x64`
+// is not `PartialEq`.
+impl PartialEq for PmProduct {
+    fn eq(&self, other: &Self) -> bool {
+        self.lanes == other.lanes
+            && self.carry == other.carry
+            && self.lo.to_array() == other.lo.to_array()
+            && self.hi.to_array() == other.hi.to_array()
+    }
 }
 
 impl PmProduct {
