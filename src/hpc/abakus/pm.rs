@@ -17,7 +17,14 @@
 //! - [`mul_pm`]: magnitudes multiply on the existing `u16` widening path,
 //!   polarities combine as `¬(P_a ⊕ P_b)`. Never touched absorbs (see there).
 //! - [`div_pm`]: Codec8's u8 division contract (`Rounding::div_round`) on the
-//!   magnitudes, the same polarity rule, division by `+0` in its own mask.
+//!   magnitudes, the same polarity rule, division by `+0` in its own mask;
+//!   [`div_const_pm`] is the same contract for one divisor without a division.
+//! - Order: [`cmp_pm`] (IEEE-like, never touched unordered), [`min_pm`],
+//!   [`max_pm`], [`clamp_pm`].
+//! - Unary: [`abs_pm`], [`relu_pm`], [`square_pm`], [`shr_pm`].
+//! - [`avg_pm`], [`rem_pm`], [`sum_pm`].
+//! - Rounding modes are Codec8's ([`Rounding`](crate::hpc::codec8::Rounding)):
+//!   on a magnitude, `Floor` is truncation toward zero; a zero result is `+0`.
 //!
 //! **The carry contract.** A lane whose exact result is outside ±255 is a
 //! carry lane. Its byte is saturated and is not the result. [`PmSum`] does
@@ -481,6 +488,384 @@ pub fn div_pm<R: crate::hpc::codec8::Rounding>(a: Pm, b: Pm, k: u16) -> PmQuotie
         q: lift_xor(a, b, lo, hi),
         by_zero,
     }
+}
+
+// ── Rounding, read from Codec8's own contract ────────────────────────────
+
+/// The three nearest/truncating modes of [`Rounding`], as seen on a
+/// magnitude. Read from `R::div_round` itself, so a mode here is exactly the
+/// mode Codec8 means: no second rounding vocabulary.
+///
+/// [`Rounding`]: crate::hpc::codec8::Rounding
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// `TiesAway`: a half goes up in magnitude.
+    Away,
+    /// `TiesEven`: a half goes to the even magnitude.
+    Even,
+    /// `Floor`: on a magnitude, truncation toward zero.
+    TowardZero,
+}
+
+#[inline(always)]
+fn mode<R: crate::hpc::codec8::Rounding>() -> Mode {
+    match (R::div_round(1, 2), R::div_round(3, 2)) {
+        (1, _) => Mode::Away,
+        (0, 2) => Mode::Even,
+        _ => Mode::TowardZero,
+    }
+}
+
+/// `floor + 1` on the lanes where the dropped part rounds the magnitude up.
+/// `half` marks an exact half, `over` a dropped part above one half; `floor`
+/// must be below 255 wherever either mask is set.
+#[inline(always)]
+fn round_up(m: Mode, floor: U8x64, half: u64, over: u64) -> U8x64 {
+    let up = match m {
+        Mode::Away => half | over,
+        Mode::Even => over | (half & !(floor & U8x64::splat(1)).cmpeq_mask(U8x64::splat(0))),
+        Mode::TowardZero => 0,
+    };
+    U8x64::mask_blend(up, floor, floor.saturating_add(U8x64::splat(1)))
+}
+
+/// Lane-wise select: `b` where `m` is set, else `a`.
+#[inline(always)]
+fn select(m: u64, a: Pm, b: Pm) -> Pm {
+    Pm {
+        mag: U8x64::mask_blend(m, a.mag, b.mag),
+        pos: (a.pos & !m) | (b.pos & m),
+    }
+}
+
+// ── The order law ─────────────────────────────────────────────────────────
+
+/// The result of [`cmp_pm`]: one lane mask per relation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmOrder {
+    lt: u64,
+    eq: u64,
+    gt: u64,
+    comparable: u64,
+}
+
+impl PmOrder {
+    /// Lanes with `a < b`.
+    pub fn lt(&self) -> u64 {
+        self.lt
+    }
+    /// Lanes with `a <= b`.
+    pub fn le(&self) -> u64 {
+        self.lt | self.eq
+    }
+    /// Lanes with `a == b`.
+    pub fn eq(&self) -> u64 {
+        self.eq
+    }
+    /// Lanes with `a >= b`.
+    pub fn ge(&self) -> u64 {
+        self.gt | self.eq
+    }
+    /// Lanes with `a > b`.
+    pub fn gt(&self) -> u64 {
+        self.gt
+    }
+    /// Lanes where both inputs hold a value. Elsewhere every relation is
+    /// false, as for an IEEE NaN.
+    pub fn comparable(&self) -> u64 {
+        self.comparable
+    }
+}
+
+/// Compares `a` and `b` lane-wise as signed values.
+///
+/// A lane is a sign-magnitude number, like an IEEE float: among positive
+/// values the larger magnitude is larger, among negative values the larger
+/// magnitude is *smaller*, and every negative value is below `+0`. Comparing
+/// the raw codewords as unsigned numbers would order the negatives backwards.
+/// There is no `-0` value (that code is never touched), so `+0` is the only
+/// zero. A never-touched lane is unordered: `lt`, `eq` and `gt` are all
+/// false there, and [`PmOrder::comparable`] says which lanes were compared.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{cmp_pm, Pm};
+/// use ndarray::simd::U8x64;
+/// let mut a = [0u8; 64];
+/// let mut b = [0u8; 64];
+/// (a[0], b[0]) = (9, 3); // -9 vs -3: the larger magnitude is smaller
+/// (a[1], b[1]) = (0, 200); // +0 vs -200
+/// // lane 2: never touched vs never touched
+/// let a = Pm { mag: U8x64::from_array(a), pos: 0b010 };
+/// let b = Pm { mag: U8x64::from_array(b), pos: 0b000 };
+/// let o = cmp_pm(a, b);
+/// assert_eq!(o.lt() & 0b111, 0b001);
+/// assert_eq!(o.gt() & 0b111, 0b010);
+/// assert_eq!(o.comparable() & 0b111, 0b011);
+/// ```
+#[inline(always)]
+pub fn cmp_pm(a: Pm, b: Pm) -> PmOrder {
+    let both = touched(a) & touched(b);
+    let (mgt, mlt) = (a.mag.cmpgt_mask(b.mag), b.mag.cmpgt_mask(a.mag));
+    let (pa, pb) = (a.pos, b.pos);
+    // With both inputs touched, P = 0 means strictly negative.
+    PmOrder {
+        lt: both & ((!pa & pb) | (pa & pb & mlt) | (!pa & !pb & mgt)),
+        gt: both & ((pa & !pb) | (pa & pb & mgt) | (!pa & !pb & mlt)),
+        eq: both & !(pa ^ pb) & a.mag.cmpeq_mask(b.mag),
+        comparable: both,
+    }
+}
+
+/// The larger of `a` and `b` lane-wise. Never touched is ignored, as IEEE
+/// `maximumNumber` ignores a NaN: one value against never touched gives that
+/// value; two never-touched inputs give never touched.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{max_pm, min_pm, Pm};
+/// use ndarray::simd::U8x64;
+/// let a = Pm { mag: U8x64::splat(9), pos: 0 }; // -9
+/// let b = Pm { mag: U8x64::splat(3), pos: 0 }; // -3
+/// assert_eq!(max_pm(a, b).mag.to_array()[0], 3);
+/// assert_eq!(min_pm(a, b).mag.to_array()[0], 9);
+/// ```
+#[inline(always)]
+pub fn max_pm(a: Pm, b: Pm) -> Pm {
+    select(cmp_pm(a, b).lt | (!touched(a) & touched(b)), a, b)
+}
+
+/// The smaller of `a` and `b` lane-wise; never touched is ignored as in
+/// [`max_pm`].
+#[inline(always)]
+pub fn min_pm(a: Pm, b: Pm) -> Pm {
+    select(cmp_pm(a, b).gt | (!touched(a) & touched(b)), a, b)
+}
+
+/// `x` clamped to `lo..=hi` lane-wise: `min_pm(max_pm(x, lo), hi)`. A lane
+/// where `x` is never touched stays never touched (a bound is not a value
+/// for `x`). With `lo > hi` the result is `hi`.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{clamp_pm, Pm};
+/// use ndarray::simd::U8x64;
+/// let x = Pm { mag: U8x64::splat(200), pos: 0 }; // -200
+/// let lo = Pm { mag: U8x64::splat(128), pos: 0 }; // -128
+/// let hi = Pm { mag: U8x64::splat(127), pos: u64::MAX }; // +127
+/// assert_eq!(clamp_pm(x, lo, hi).mag.to_array()[0], 128);
+/// ```
+#[inline(always)]
+pub fn clamp_pm(x: Pm, lo: Pm, hi: Pm) -> Pm {
+    let r = min_pm(max_pm(x, lo), hi);
+    let t = touched(x);
+    Pm {
+        mag: U8x64::mask_blend(t, U8x64::splat(0), r.mag),
+        pos: r.pos & t,
+    }
+}
+
+// ── Unary operations ──────────────────────────────────────────────────────
+
+/// `|x|` lane-wise: the even law over the identity kernel.
+#[inline(always)]
+pub fn abs_pm(x: Pm) -> Pm {
+    lift_even(x, x.mag)
+}
+
+/// `max(x, +0)` lane-wise: a negative lane becomes `+0`; never touched stays
+/// never touched.
+#[inline(always)]
+pub fn relu_pm(x: Pm) -> Pm {
+    lift_odd(x, U8x64::mask_blend(x.pos, U8x64::splat(0), x.mag))
+}
+
+/// `x²` lane-wise: [`mul_pm`]`(x, x)`, exact up to 65 025.
+#[inline(always)]
+pub fn square_pm(x: Pm) -> PmProduct {
+    mul_pm(x, x)
+}
+
+/// `x / 2^s` lane-wise, `s` in `0..=8`, rounded by `R` on the magnitude
+/// (Codec8's modes: [`TiesAway`], [`TiesEven`], [`Floor`] = truncation
+/// toward zero). A result of zero is `+0`, so `-1 / 2` is `+0` under
+/// `TiesEven` and `Floor` and `-1` under `TiesAway`.
+///
+/// [`TiesAway`]: crate::hpc::codec8::TiesAway
+/// [`TiesEven`]: crate::hpc::codec8::TiesEven
+/// [`Floor`]: crate::hpc::codec8::Floor
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{shr_pm, Pm};
+/// use ndarray::hpc::codec8::{Floor, TiesAway, TiesEven};
+/// use ndarray::simd::U8x64;
+/// let x = Pm { mag: U8x64::splat(5), pos: 0 }; // -5, / 2 = -2.5
+/// assert_eq!(shr_pm::<TiesAway>(x, 1).mag.to_array()[0], 3);
+/// assert_eq!(shr_pm::<TiesEven>(x, 1).mag.to_array()[0], 2);
+/// assert_eq!(shr_pm::<Floor>(x, 1).mag.to_array()[0], 2);
+/// ```
+#[inline(always)]
+pub fn shr_pm<R: crate::hpc::codec8::Rounding>(x: Pm, s: u32) -> Pm {
+    assert!(s <= 8, "shr_pm: shift {s} is above 8");
+    if s == 0 {
+        return lift_odd(x, x.mag);
+    }
+    let zero = U8x64::splat(0);
+    let floor = if s == 8 {
+        zero
+    } else {
+        // 16-bit shift, then drop the bits that crossed in from the next byte.
+        x.mag.shr_epi16(s) & U8x64::splat(0xFF >> s)
+    };
+    let rem = x.mag & U8x64::splat(((1u16 << s) - 1) as u8);
+    let half = U8x64::splat(1 << (s - 1));
+    let mag = round_up(mode::<R>(), floor, rem.cmpeq_mask(half), rem.cmpgt_mask(half));
+    lift_odd(x, mag)
+}
+
+// ── Binary operations ─────────────────────────────────────────────────────
+
+/// `(a + b) / 2` lane-wise, rounded by `R` on the magnitude. The exact mean
+/// is at most 255 in magnitude, so it never carries. Never touched absorbs
+/// (a mean needs both values); a zero result is `+0`, so `mean(-1, +0)` =
+/// `-0.5` is `-1` under `TiesAway` and `+0` under `TiesEven` and `Floor`.
+///
+/// The magnitude comes from `pairwise_avg` (`⌈(m_a + m_b) / 2⌉`) on the
+/// same-polarity lanes and from `pairwise_avg(|m_a - m_b|, 0)` on the others.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{avg_pm, Pm};
+/// use ndarray::hpc::codec8::{TiesAway, TiesEven};
+/// use ndarray::simd::U8x64;
+/// let a = Pm { mag: U8x64::splat(1), pos: 0 }; // -1
+/// let b = Pm { mag: U8x64::splat(0), pos: u64::MAX }; // +0
+/// assert_eq!((avg_pm::<TiesAway>(a, b).mag.to_array()[0], avg_pm::<TiesAway>(a, b).pos & 1), (1, 0));
+/// assert_eq!((avg_pm::<TiesEven>(a, b).mag.to_array()[0], avg_pm::<TiesEven>(a, b).pos & 1), (0, 1));
+/// ```
+#[inline(always)]
+pub fn avg_pm<R: crate::hpc::codec8::Rounding>(a: Pm, b: Pm) -> Pm {
+    let (zero, one) = (U8x64::splat(0), U8x64::splat(1));
+    let both = touched(a) & touched(b);
+    let same = !(a.pos ^ b.pos);
+    let d = a.mag.simd_max(b.mag).saturating_sub(a.mag.simd_min(b.mag));
+    let ceil = U8x64::mask_blend(same, d.pairwise_avg(zero), a.mag.pairwise_avg(b.mag));
+    let odd = U8x64::mask_blend(same, d & one, (a.mag ^ b.mag) & one);
+    let floor = ceil.saturating_sub(odd);
+    let mag = round_up(mode::<R>(), floor, !odd.cmpeq_mask(zero), 0);
+    let mag = U8x64::mask_blend(both, zero, mag);
+    let a_larger = a.mag.cmpgt_mask(b.mag);
+    let p_opp = (a_larger & a.pos) | (!a_larger & b.pos);
+    let pos = (same & a.pos) | (!same & p_opp);
+    Pm {
+        mag,
+        pos: both & (pos | mag.cmpeq_mask(zero)),
+    }
+}
+
+/// `a rem b` lane-wise, truncating: the remainder takes the dividend's
+/// polarity, as Rust's `%` on integers (`-7 rem 2 = -1`, `7 rem -2 = +1`).
+/// Never touched absorbs; a touched dividend over `+0` is reported in
+/// [`PmQuotient::by_zero`]; a zero remainder is `+0`. The remainder is below
+/// the divisor, so it never carries.
+///
+/// There is no vector integer division in the facade, so the magnitudes are
+/// divided per position.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{rem_pm, Pm, PmLane};
+/// use ndarray::simd::U8x64;
+/// let a = Pm { mag: U8x64::splat(7), pos: 0 }; // -7
+/// let b = Pm { mag: U8x64::splat(2), pos: u64::MAX }; // +2
+/// assert_eq!(rem_pm(a, b).lane(0), PmLane::Exact(-1));
+/// ```
+pub fn rem_pm(a: Pm, b: Pm) -> PmQuotient {
+    let zero = U8x64::splat(0);
+    let both = touched(a) & touched(b);
+    let by_zero = both & b.mag.cmpeq_mask(zero);
+    let (am, bm) = (a.mag.to_array(), b.mag.to_array());
+    let r = U8x64::from_array(core::array::from_fn(|i| am[i].checked_rem(bm[i]).unwrap_or(0)));
+    let pos = both & (a.pos | r.cmpeq_mask(zero));
+    PmQuotient {
+        q: PmProduct {
+            lanes: Pm { mag: r, pos },
+            carry: 0,
+            lo: r,
+            hi: zero,
+        },
+        by_zero,
+    }
+}
+
+/// `a ⊘ d` lane-wise for one constant divisor `±d_mag`, rounded by `R`:
+/// the same contract as [`div_pm`] with `k = 1`, computed without a
+/// division. The quotient is `mul_high(m_a, ⌈2^16 / d⌉)`, exact for every
+/// u8 dividend and `2 <= d <= 255`; the remainder `m_a - q·d` then decides
+/// the half. `(0, positive)` divides by `+0`: every touched lane is in
+/// [`PmQuotient::by_zero`]. `(0, negative)` is the never-touched code and
+/// absorbs, as in [`div_pm`].
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{div_const_pm, Pm, PmLane};
+/// use ndarray::hpc::codec8::TiesEven;
+/// use ndarray::simd::U8x64;
+/// let a = Pm { mag: U8x64::splat(7), pos: 0 }; // -7
+/// assert_eq!(div_const_pm::<TiesEven>(a, 2, true).lane(0), PmLane::Exact(-4), "-3.5 to even");
+/// ```
+pub fn div_const_pm<R: crate::hpc::codec8::Rounding>(a: Pm, d_mag: u8, d_positive: bool) -> PmQuotient {
+    use crate::simd::U16x32;
+    let zero = U8x64::splat(0);
+    let ta = touched(a);
+    let b = Pm {
+        mag: U8x64::splat(d_mag),
+        pos: if d_positive { u64::MAX } else { 0 },
+    };
+    if d_mag == 0 {
+        // `(0, positive)` is the valid `+0`; `(0, negative)` is the
+        // never-touched code, which absorbs as in `div_pm`.
+        return PmQuotient {
+            q: lift_xor(a, b, zero, zero),
+            by_zero: if d_positive { ta } else { 0 },
+        };
+    }
+    let mag = if d_mag == 1 {
+        a.mag
+    } else {
+        let magic = U16x32::splat(65_536u32.div_ceil(u32::from(d_mag)) as u16);
+        let q = U16x32::from_u8x64_lo(a.mag)
+            .mul_high(magic)
+            .pack_saturate_u8(U16x32::from_u8x64_hi(a.mag).mul_high(magic));
+        let d16 = U16x32::splat(u16::from(d_mag));
+        let qd = U16x32::from_u8x64_lo(q)
+            .mullo(d16)
+            .pack_saturate_u8(U16x32::from_u8x64_hi(q).mullo(d16));
+        let r = a.mag.saturating_sub(qd);
+        // `r` against `d - r` is `2r` against `d` without overflow, as in Codec8.
+        let d_minus_r = U8x64::splat(d_mag).saturating_sub(r);
+        round_up(mode::<R>(), q, r.cmpeq_mask(d_minus_r), r.cmpgt_mask(d_minus_r))
+    };
+    PmQuotient {
+        q: lift_xor(a, b, mag, zero),
+        by_zero: 0,
+    }
+}
+
+/// The signed sum of the touched lanes of `x`, exact; `None` when no lane is
+/// touched. Positive and negative magnitudes are summed apart with
+/// `sum_bytes_u64` and subtracted once.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{sum_pm, Pm};
+/// use ndarray::simd::U8x64;
+/// let x = Pm { mag: U8x64::splat(255), pos: u64::MAX >> 1 }; // 63 × +255, 1 × -255
+/// assert_eq!(sum_pm(x), Some(62 * 255));
+/// assert_eq!(sum_pm(Pm::untouched()), None);
+/// ```
+#[inline(always)]
+pub fn sum_pm(x: Pm) -> Option<i32> {
+    if touched(x) == 0 {
+        return None;
+    }
+    let zero = U8x64::splat(0);
+    let pos = U8x64::mask_blend(x.pos, zero, x.mag).sum_bytes_u64();
+    let neg = U8x64::mask_blend(!x.pos, zero, x.mag).sum_bytes_u64();
+    Some(pos as i32 - neg as i32)
 }
 
 #[cfg(test)]

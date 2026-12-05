@@ -257,3 +257,212 @@ fn even_law_is_non_negative_on_touched_lanes() {
 fn decode(x: Pm, i: usize) -> Option<i32> {
     value(u16::from(x.mag.to_array()[i]) | u16::from(x.pos >> i & 1 == 1) << 8)
 }
+
+// ── order, unary, avg, rem, constant division, sum ────────────────────────
+
+use ndarray::hpc::abakus::pm::{
+    abs_pm, avg_pm, clamp_pm, cmp_pm, div_const_pm, max_pm, min_pm, relu_pm, rem_pm, shr_pm, square_pm, sum_pm,
+};
+
+/// Rounds an exact rational (here a dyadic or small quotient, exact in f64)
+/// with the signed rule each Codec8 mode stands for.
+fn round_signed(v: f64, mode: u8) -> i32 {
+    (match mode {
+        0 => v.round(),
+        1 => v.round_ties_even(),
+        _ => v.trunc(),
+    }) as i32
+}
+
+fn pairs_blocks() -> impl Iterator<Item = (Pm, Pm, Vec<(u16, u16)>)> {
+    all_pairs().map(|c| {
+        let a = block_of(&c.iter().map(|p| p.0).collect::<Vec<_>>());
+        let b = block_of(&c.iter().map(|p| p.1).collect::<Vec<_>>());
+        (a, b, c)
+    })
+}
+
+#[test]
+fn cmp_is_the_signed_order_and_never_touched_is_unordered() {
+    let mut neg_order_checked = 0;
+    for (a, b, codes) in pairs_blocks() {
+        let o = cmp_pm(a, b);
+        for (i, &(ca, cb)) in codes.iter().enumerate() {
+            let bit = |m: u64| m >> i & 1 == 1;
+            let (want_lt, want_eq, want_gt) = match (value(ca), value(cb)) {
+                (Some(x), Some(y)) => {
+                    if x < 0 && y < 0 && x != y {
+                        neg_order_checked += 1;
+                    }
+                    (x < y, x == y, x > y)
+                }
+                _ => (false, false, false),
+            };
+            let ctx = format!("{ca:#x} vs {cb:#x}");
+            assert_eq!((bit(o.lt()), bit(o.eq()), bit(o.gt())), (want_lt, want_eq, want_gt), "{ctx}");
+            assert_eq!(bit(o.le()), want_lt || want_eq, "{ctx}");
+            assert_eq!(bit(o.ge()), want_gt || want_eq, "{ctx}");
+            assert_eq!(bit(o.comparable()), value(ca).is_some() && value(cb).is_some(), "{ctx}");
+        }
+    }
+    assert!(neg_order_checked > 0, "fixture exercises negative pairs");
+}
+
+#[test]
+fn min_max_ignore_never_touched_like_ieee_minimum_number() {
+    for (a, b, codes) in pairs_blocks() {
+        let (lo, hi) = (min_pm(a, b), max_pm(a, b));
+        for (i, &(ca, cb)) in codes.iter().enumerate() {
+            let (x, y) = (value(ca), value(cb));
+            let (wmin, wmax) = match (x, y) {
+                (Some(x), Some(y)) => (Some(x.min(y)), Some(x.max(y))),
+                (Some(v), None) | (None, Some(v)) => (Some(v), Some(v)),
+                (None, None) => (None, None),
+            };
+            assert_eq!((decode(lo, i), decode(hi, i)), (wmin, wmax), "{ca:#x} {cb:#x}");
+        }
+    }
+}
+
+#[test]
+fn clamp_keeps_never_touched_and_bounds_values() {
+    let grid: Vec<u16> = (0..512u16).step_by(17).collect();
+    for &cl in &grid {
+        for &ch in &grid {
+            for chunk in (0..512u16).collect::<Vec<_>>().chunks(64) {
+                let x = block_of(chunk);
+                let lo = block_of(&vec![cl; chunk.len()]);
+                let hi = block_of(&vec![ch; chunk.len()]);
+                let r = clamp_pm(x, lo, hi);
+                for (i, &c) in chunk.iter().enumerate() {
+                    let want = value(c).map(|v| {
+                        let v = value(cl).map_or(v, |l| v.max(l));
+                        value(ch).map_or(v, |h| v.min(h))
+                    });
+                    assert_eq!(decode(r, i), want, "x {c:#x} lo {cl:#x} hi {ch:#x}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn abs_relu_square_over_every_codeword() {
+    for chunk in (0..512u16).collect::<Vec<_>>().chunks(64) {
+        let x = block_of(chunk);
+        let (ab, re, sq) = (abs_pm(x), relu_pm(x), square_pm(x));
+        for (i, &c) in chunk.iter().enumerate() {
+            assert_eq!(decode(ab, i), value(c).map(i32::abs), "abs {c:#x}");
+            assert_eq!(decode(re, i), value(c).map(|v| v.max(0)), "relu {c:#x}");
+            let want = value(c).map_or(PmWide::NeverTouched, |v| PmWide::Exact(v * v));
+            assert_eq!(sq.wide(i), want, "square {c:#x}");
+        }
+    }
+}
+
+fn check_shr<R: Rounding>(mode: u8) {
+    for s in 0..=8u32 {
+        for chunk in (0..512u16).collect::<Vec<_>>().chunks(64) {
+            let r = shr_pm::<R>(block_of(chunk), s);
+            for (i, &c) in chunk.iter().enumerate() {
+                let want = value(c).map(|v| round_signed(f64::from(v) / f64::from(1u32 << s), mode));
+                assert_eq!(decode(r, i), want, "mode {mode} s {s} code {c:#x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn shr_rounds_by_the_codec8_mode_for_every_shift() {
+    check_shr::<TiesAway>(0);
+    check_shr::<TiesEven>(1);
+    check_shr::<Floor>(2);
+}
+
+fn check_avg<R: Rounding>(mode: u8) -> usize {
+    let mut halves_to_zero = 0;
+    for (a, b, codes) in pairs_blocks() {
+        let r = avg_pm::<R>(a, b);
+        for (i, &(ca, cb)) in codes.iter().enumerate() {
+            let want = value(ca)
+                .zip(value(cb))
+                .map(|(x, y)| round_signed(f64::from(x + y) / 2.0, mode));
+            if value(ca).zip(value(cb)).is_some_and(|(x, y)| x + y == -1) {
+                halves_to_zero += usize::from(want == Some(0));
+            }
+            assert_eq!(decode(r, i), want, "mode {mode} {ca:#x} {cb:#x}");
+        }
+    }
+    halves_to_zero
+}
+
+#[test]
+fn avg_rounds_by_the_codec8_mode_and_never_carries() {
+    assert_eq!(check_avg::<TiesAway>(0), 0, "-0.5 goes to -1 under TiesAway");
+    assert!(check_avg::<TiesEven>(1) > 0, "-0.5 goes to +0 under TiesEven");
+    assert!(check_avg::<Floor>(2) > 0, "-0.5 goes to +0 under Floor");
+}
+
+#[test]
+fn rem_is_truncating_with_the_dividends_sign() {
+    for (a, b, codes) in pairs_blocks() {
+        let r = rem_pm(a, b);
+        for (i, &(ca, cb)) in codes.iter().enumerate() {
+            match (value(ca), value(cb)) {
+                (Some(_), Some(0)) => assert_eq!(r.by_zero() >> i & 1, 1),
+                (x, y) => {
+                    let want = x.zip(y).map(|(x, y)| x % y);
+                    assert_eq!(r.by_zero() >> i & 1, 0);
+                    assert_eq!(r.wide(i), Some(want.map_or(PmWide::NeverTouched, PmWide::Exact)), "{ca:#x} % {cb:#x}");
+                }
+            }
+        }
+    }
+}
+
+fn check_div_const<R: Rounding>() {
+    for d in 0..=255u8 {
+        for positive in [false, true] {
+            for chunk in (0..512u16).collect::<Vec<_>>().chunks(64) {
+                let a = block_of(chunk);
+                let b = Pm {
+                    mag: U8x64::splat(d),
+                    pos: if positive { u64::MAX } else { 0 },
+                };
+                let (got, want) = (div_const_pm::<R>(a, d, positive), div_pm::<R>(a, b, 1));
+                assert_eq!(got.by_zero(), want.by_zero(), "d {d} {positive}");
+                for (i, c) in chunk.iter().enumerate() {
+                    assert_eq!(got.wide(i), want.wide(i), "d {d} {positive} code {c:#x}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn div_const_equals_div_pm_for_every_divisor_and_mode() {
+    check_div_const::<TiesAway>();
+    check_div_const::<TiesEven>();
+    check_div_const::<Floor>();
+}
+
+#[test]
+fn sum_matches_the_i32_sum() {
+    let mut s = 0x2545_F491_4F6C_DD1Du64;
+    for _ in 0..2000 {
+        let codes: Vec<u16> = (0..64)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                (s % 512) as u16
+            })
+            .collect();
+        let x = block_of(&codes);
+        let vals: Vec<i32> = codes.iter().filter_map(|&c| value(c)).collect();
+        let want = (!vals.is_empty()).then(|| vals.iter().sum::<i32>());
+        assert_eq!(sum_pm(x), want);
+    }
+    let all = block_of(&[0x1ff; 64]);
+    assert_eq!(sum_pm(all), Some(64 * 255), "no u8 wrap");
+}
