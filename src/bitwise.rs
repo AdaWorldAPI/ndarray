@@ -270,13 +270,13 @@ pub fn hamming_top_k_raw(
 fn dispatch_hamming(a: &[u8], b: &[u8]) -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
-        let caps = super::simd_caps::simd_caps();
-        if caps.has_avx512_bw_popcnt() {
-            // SAFETY: checked VPOPCNTDQ + BW
+        // Compile-time dispatch: the build's target features pick the kernel.
+        if cfg!(all(target_feature = "avx512vpopcntdq", target_feature = "avx512bw")) {
+            // SAFETY: the build targets VPOPCNTDQ + BW
             return unsafe { crate::backend::kernels_avx512::hamming_distance(a, b) };
         }
-        if caps.avx512bw {
-            // SAFETY: checked AVX-512 BW — uses 512-bit vpshufb (64B/iter)
+        if cfg!(target_feature = "avx512bw") {
+            // SAFETY: the build targets AVX-512 BW — uses 512-bit vpshufb (64B/iter)
             return unsafe { hamming_avx512bw(a, b) };
         }
     }
@@ -286,13 +286,13 @@ fn dispatch_hamming(a: &[u8], b: &[u8]) -> u64 {
 fn dispatch_popcount(a: &[u8]) -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
-        let caps = super::simd_caps::simd_caps();
-        if caps.avx512vpopcntdq {
-            // SAFETY: checked VPOPCNTDQ
+        // Compile-time dispatch: the build's target features pick the kernel.
+        if cfg!(target_feature = "avx512vpopcntdq") {
+            // SAFETY: the build targets VPOPCNTDQ
             return unsafe { crate::backend::kernels_avx512::popcount(a) };
         }
-        if caps.avx512bw {
-            // SAFETY: checked AVX-512 BW — uses 512-bit vpshufb
+        if cfg!(target_feature = "avx512bw") {
+            // SAFETY: the build targets AVX-512 BW — uses 512-bit vpshufb
             return unsafe { popcount_avx512bw(a) };
         }
     }
@@ -302,9 +302,8 @@ fn dispatch_popcount(a: &[u8]) -> u64 {
 fn dispatch_hamming_batch(query: &[u8], database: &[u8], num_rows: usize, row_bytes: usize) -> Vec<u64> {
     #[cfg(target_arch = "x86_64")]
     {
-        let caps = super::simd_caps::simd_caps();
-        if caps.has_avx512_bw_popcnt() {
-            // SAFETY: checked VPOPCNTDQ + BW
+        if cfg!(all(target_feature = "avx512vpopcntdq", target_feature = "avx512bw")) {
+            // SAFETY: the build targets VPOPCNTDQ + BW
             return unsafe { crate::backend::kernels_avx512::hamming_batch(query, database, num_rows, row_bytes) };
         }
     }
