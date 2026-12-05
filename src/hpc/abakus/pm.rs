@@ -561,9 +561,9 @@ pub fn div_pm<R: crate::hpc::codec8::Rounding>(a: Pm, b: Pm, k: u16) -> PmQuotie
 /// exact here: the numerator is at most `255 · 257 = 65 535` and the divisor
 /// at most 255, both exact in `f32`; a non-integer quotient is at least
 /// `1 / 255` from the next integer, and half an ulp below `2^16` is
-/// `1 / 512`. The remainder and the rounding are integer arithmetic on
-/// `u32` lanes, read in place from the `u16` lanes by the same reinterpret
-/// as [`PmMac`].
+/// `1 / 512`. The remainder `n - q·d` is exact in `f32` as well; the
+/// rounding is integer add and shift on `u32` lanes, read in place from the
+/// `u16` lanes by the same reinterpret as [`PmMac`].
 #[inline(always)]
 fn divrem(m: Mode, a: U8x64, d: U8x64, k: u16) -> ((U8x64, U8x64), U8x64) {
     use crate::simd::{ReinterpretBits as RB, U16x32, U32x16};
@@ -571,9 +571,11 @@ fn divrem(m: Mode, a: U8x64, d: U8x64, k: u16) -> ((U8x64, U8x64), U8x64) {
     let s16 = U32x16::splat(16);
     // One `u32` lane of `n / d`: (rounded quotient, floor remainder).
     let lane = |n: U32x16, d: U32x16| -> (U32x16, U32x16) {
-        let qf = n.reinterpret_as_i32x16(RB).cast_f32() / d.reinterpret_as_i32x16(RB).cast_f32();
-        let q = qf.cast_i32().reinterpret_as_u32x16(RB);
-        let r = n - q * d;
+        let (nf, df) = (n.reinterpret_as_i32x16(RB).cast_f32(), d.reinterpret_as_i32x16(RB).cast_f32());
+        let q = (nf / df).cast_i32();
+        // `q · d <= n <= 65 535` is exact in `f32`, so the remainder is too.
+        let r = (nf - q.cast_f32() * df).cast_i32().reinterpret_as_u32x16(RB);
+        let q = q.reinterpret_as_u32x16(RB);
         let two_r = r + r; // at most 508
         let ge = (two_r + U32x16::splat(512) - d) >> U32x16::splat(9); // 2r >= d
         let gt = (two_r + U32x16::splat(511) - d) >> U32x16::splat(9); // 2r > d
@@ -581,7 +583,8 @@ fn divrem(m: Mode, a: U8x64, d: U8x64, k: u16) -> ((U8x64, U8x64), U8x64) {
             Mode::Away => ge,
             Mode::Even => {
                 let odd = q - ((q >> U32x16::splat(1)) << U32x16::splat(1));
-                gt + (ge - gt) * odd
+                // `(ge - gt) · odd` with both in {0, 1}: one exactly when both are.
+                gt + ((ge - gt + odd) >> U32x16::splat(1))
             }
             Mode::TowardZero => U32x16::splat(0),
         };
