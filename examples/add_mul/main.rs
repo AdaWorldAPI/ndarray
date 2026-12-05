@@ -16,6 +16,8 @@
 //!
 //!   cargo run --release --example add_mul --features std
 #![allow(clippy::needless_range_loop)]
+// `+=` is not implemented for U16x32 / U32x16 on every backend; `a = a + b` is.
+#![allow(clippy::assign_op_pattern)]
 
 use std::hint::black_box;
 use std::time::Instant;
