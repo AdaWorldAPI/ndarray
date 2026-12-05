@@ -561,9 +561,10 @@ pub fn div_pm<R: crate::hpc::codec8::Rounding>(a: Pm, b: Pm, k: u16) -> PmQuotie
 /// exact here: the numerator is at most `255 · 257 = 65 535` and the divisor
 /// at most 255, both exact in `f32`; a non-integer quotient is at least
 /// `1 / 255` from the next integer, and half an ulp below `2^16` is
-/// `1 / 512`. The remainder `n - q·d` is exact in `f32` as well; the
-/// rounding is integer add and shift on `u32` lanes, read in place from the
-/// `u16` lanes by the same reinterpret as [`PmMac`].
+/// `1 / 512`. The remainder `n - q·d` and the rounding stay in `f32`, where
+/// every value is a small integer and so exact; the `u32` lanes are read in
+/// place from the `u16` lanes by the same reinterpret as [`PmMac`], and only
+/// shifted and added there (the one integer surface every backend has).
 #[inline(always)]
 fn divrem(m: Mode, a: U8x64, d: U8x64, k: u16) -> ((U8x64, U8x64), U8x64) {
     use crate::simd::{ReinterpretBits as RB, U16x32, U32x16};
@@ -571,24 +572,27 @@ fn divrem(m: Mode, a: U8x64, d: U8x64, k: u16) -> ((U8x64, U8x64), U8x64) {
     let s16 = U32x16::splat(16);
     // One `u32` lane of `n / d`: (rounded quotient, floor remainder).
     let lane = |n: U32x16, d: U32x16| -> (U32x16, U32x16) {
+        use crate::simd::F32x16;
         let (nf, df) = (n.reinterpret_as_i32x16(RB).cast_f32(), d.reinterpret_as_i32x16(RB).cast_f32());
-        let q = (nf / df).cast_i32();
+        let q = (nf / df).cast_i32().cast_f32();
         // `q · d <= n <= 65 535` is exact in `f32`, so the remainder is too.
-        let r = (nf - q.cast_f32() * df).cast_i32().reinterpret_as_u32x16(RB);
-        let q = q.reinterpret_as_u32x16(RB);
-        let two_r = r + r; // at most 508
-        let ge = (two_r + U32x16::splat(512) - d) >> U32x16::splat(9); // 2r >= d
-        let gt = (two_r + U32x16::splat(511) - d) >> U32x16::splat(9); // 2r > d
+        let r = nf - q * df;
+        // `2r - d` is in -255..=508. Shifted by 512 or 511 and scaled by
+        // 2^-9 (exact), its truncation is 1 when 2r >= d, resp. 2r > d.
+        let x = r + r - df;
+        let s9 = F32x16::splat(1.0 / 512.0);
+        let ge = ((x + F32x16::splat(512.0)) * s9).cast_i32().cast_f32();
+        let gt = ((x + F32x16::splat(511.0)) * s9).cast_i32().cast_f32();
         let up = match m {
             Mode::Away => ge,
             Mode::Even => {
-                let odd = q - ((q >> U32x16::splat(1)) << U32x16::splat(1));
-                // `(ge - gt) · odd` with both in {0, 1}: one exactly when both are.
-                gt + ((ge - gt + odd) >> U32x16::splat(1))
+                let odd = q - F32x16::splat(2.0) * (q * F32x16::splat(0.5)).cast_i32().cast_f32();
+                gt + (ge - gt) * odd
             }
-            Mode::TowardZero => U32x16::splat(0),
+            Mode::TowardZero => F32x16::splat(0.0),
         };
-        (q + up, r)
+        let u = |v: F32x16| v.cast_i32().reinterpret_as_u32x16(RB);
+        (u(q + up), u(r))
     };
     // One half of the register: 32 `u16` lanes, read as even and odd `u32`
     // halves and put back in the same halves.
