@@ -52,6 +52,93 @@ fn time(name: &str, a: &[Pm], b: &[Pm], f: fn(Pm, Pm) -> (Pm, u64)) {
     println!("{name}: {best:.2} ns per 64 lanes (best of {reps})");
 }
 
+/// `mul_pm` from the library, on the probe's `Pm` (same fields).
+fn mul_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::abakus::pm as lib;
+    let p = lib::mul_pm(lib::Pm { mag: a.mag, pos: a.pos }, lib::Pm { mag: b.mag, pos: b.pos });
+    let (l, carry) = p.into_saturated_parts();
+    (Pm { mag: l.mag, pos: l.pos }, carry)
+}
+
+/// The magnitude work of `mul_pm` alone (widen, multiply, split, pack), no
+/// polarity or presence glue: the numerical floor of the composition.
+fn mul_mag_only(a: Pm, b: Pm) -> (Pm, u64) {
+    use ndarray::simd::U16x32;
+    let lo16 = U16x32::from_u8x64_lo(a.mag).mullo(U16x32::from_u8x64_lo(b.mag));
+    let hi16 = U16x32::from_u8x64_hi(a.mag).mullo(U16x32::from_u8x64_hi(b.mag));
+    let hi = lo16.shr(8).pack_saturate_u8(hi16.shr(8));
+    let lo = lo16.shl(8).shr(8).pack_saturate_u8(hi16.shl(8).shr(8));
+    // The whole high plane must stay observable, or its split and pack can be dropped.
+    (Pm { mag: lo, pos: 0 }, black_box(hi).to_array()[0] as u64)
+}
+
+/// Decode to `Option<i32>`, multiply, re-encode (saturating at 255, carry
+/// above it): the conventional path `mul_pm` replaces.
+fn mul_decoded(a: Pm, b: Pm) -> (Pm, u64) {
+    let (am, bm) = (a.mag.to_array(), b.mag.to_array());
+    let mut mag = [0u8; 64];
+    let (mut pos, mut carry) = (0u64, 0u64);
+    for i in 0..64 {
+        let x = pm::decode_lane(am[i], a.pos >> i & 1 == 1);
+        let y = pm::decode_lane(bm[i], b.pos >> i & 1 == 1);
+        if let (Some(x), Some(y)) = (x, y) {
+            let v = x * y;
+            mag[i] = v.unsigned_abs().min(255) as u8;
+            pos |= u64::from(v >= 0) << i;
+            carry |= u64::from(v.abs() > 255) << i;
+        }
+    }
+    (
+        Pm {
+            mag: U8x64::from_array(mag),
+            pos,
+        },
+        carry,
+    )
+}
+
+/// `div_pm` (TiesEven, k = 1) from the library.
+fn div_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::abakus::pm as lib;
+    use ndarray::hpc::codec8::TiesEven;
+    let q = lib::div_pm::<TiesEven>(lib::Pm { mag: a.mag, pos: a.pos }, lib::Pm { mag: b.mag, pos: b.pos }, 1);
+    let (lo, _, pos, by_zero) = q.into_byte_planes();
+    (Pm { mag: lo, pos }, by_zero)
+}
+
+fn lib(x: Pm) -> ndarray::hpc::abakus::pm::Pm {
+    ndarray::hpc::abakus::pm::Pm { mag: x.mag, pos: x.pos }
+}
+fn back(x: ndarray::hpc::abakus::pm::Pm) -> Pm {
+    Pm { mag: x.mag, pos: x.pos }
+}
+fn cmp_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    let o = ndarray::hpc::abakus::pm::cmp_pm(lib(a), lib(b));
+    (a, o.lt() ^ o.gt() ^ o.eq())
+}
+fn max_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    (back(ndarray::hpc::abakus::pm::max_pm(lib(a), lib(b))), 0)
+}
+fn avg_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::codec8::TiesEven;
+    (back(ndarray::hpc::abakus::pm::avg_pm::<TiesEven>(lib(a), lib(b))), 0)
+}
+fn shr_lib(a: Pm, _b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::codec8::TiesEven;
+    (back(ndarray::hpc::abakus::pm::shr_pm::<TiesEven>(lib(a), 3)), 0)
+}
+fn div_const_lib(a: Pm, _b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::codec8::TiesEven;
+    let q = ndarray::hpc::abakus::pm::div_const_pm::<TiesEven>(lib(a), 7, false);
+    let (lo, _, pos, z) = q.into_byte_planes();
+    (Pm { mag: lo, pos }, z)
+}
+fn rem_lib(a: Pm, b: Pm) -> (Pm, u64) {
+    let q = ndarray::hpc::abakus::pm::rem_pm(lib(a), lib(b));
+    let (lo, _, pos, z) = q.into_byte_planes();
+    (Pm { mag: lo, pos }, z)
+}
+
 fn main() {
     if cfg!(debug_assertions) {
         eprintln!("release build only");
@@ -71,5 +158,15 @@ fn main() {
         time("add_pm (in place)", &a, &b, add_pm);
         time("add_decoded (decode -> i32 -> encode)", &a, &b, add_decoded);
         time("sub_pm (negate, then add_pm)", &a, &b, sub_pm);
+        time("mul_pm (in place, library)", &a, &b, mul_lib);
+        time("mul magnitudes only (no polarity glue)", &a, &b, mul_mag_only);
+        time("mul_decoded (decode -> i32 -> encode)", &a, &b, mul_decoded);
+        time("div_pm (TiesEven, k = 1, per-position div_round)", &a, &b, div_lib);
+        time("div_const_pm (TiesEven, d = -7, no division)", &a, &b, div_const_lib);
+        time("rem_pm (per-position u8 %)", &a, &b, rem_lib);
+        time("cmp_pm", &a, &b, cmp_lib);
+        time("max_pm", &a, &b, max_lib);
+        time("avg_pm (TiesEven)", &a, &b, avg_lib);
+        time("shr_pm (TiesEven, s = 3)", &a, &b, shr_lib);
     }
 }
