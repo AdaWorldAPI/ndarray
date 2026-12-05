@@ -553,7 +553,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_tier_avx512bw_hamming() {
-        if !crate::simd_caps::simd_caps().avx512bw {
+        if !cfg!(target_feature = "avx512bw") {
             eprintln!("SKIP: AVX-512 BW not available");
             return;
         }
@@ -569,7 +569,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_tier_avx512bw_popcount() {
-        if !crate::simd_caps::simd_caps().avx512bw {
+        if !cfg!(target_feature = "avx512bw") {
             eprintln!("SKIP: AVX-512 BW not available");
             return;
         }
@@ -584,7 +584,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_tier_vpopcntdq_hamming() {
-        if !(crate::simd_caps::simd_caps().avx512vpopcntdq && crate::simd_caps::simd_caps().avx512bw) {
+        if !(cfg!(target_feature = "avx512vpopcntdq") && cfg!(target_feature = "avx512bw")) {
             eprintln!("SKIP: VPOPCNTDQ not available");
             return;
         }
@@ -600,7 +600,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_tier_vpopcntdq_popcount() {
-        if !crate::simd_caps::simd_caps().avx512vpopcntdq {
+        if !cfg!(target_feature = "avx512vpopcntdq") {
             eprintln!("SKIP: VPOPCNTDQ not available");
             return;
         }
@@ -625,11 +625,11 @@ mod tests {
 
             let poly = hamming_u64x8(&a, &b);
             assert_eq!(scalar, poly, "scalar≠u64x8 at n={}: {} vs {}", n, scalar, poly);
-            if crate::simd_caps::simd_caps().avx512bw {
+            if cfg!(target_feature = "avx512bw") {
                 let bw = unsafe { hamming_avx512bw(&a, &b) };
                 assert_eq!(scalar, bw, "scalar≠avx512bw at n={}: {} vs {}", n, scalar, bw);
             }
-            if crate::simd_caps::simd_caps().avx512vpopcntdq && crate::simd_caps::simd_caps().avx512bw {
+            if cfg!(target_feature = "avx512vpopcntdq") && cfg!(target_feature = "avx512bw") {
                 let vpc = unsafe { crate::backend::kernels_avx512::hamming_distance(&a, &b) };
                 assert_eq!(scalar, vpc, "scalar≠vpopcntdq at n={}: {} vs {}", n, scalar, vpc);
             }
@@ -646,11 +646,11 @@ mod tests {
             let a = test_data(n, 0x77);
             let scalar = popcount_scalar(&a);
 
-            if crate::simd_caps::simd_caps().avx512bw {
+            if cfg!(target_feature = "avx512bw") {
                 let bw = unsafe { popcount_avx512bw(&a) };
                 assert_eq!(scalar, bw, "popcount scalar≠avx512bw at n={}: {} vs {}", n, scalar, bw);
             }
-            if crate::simd_caps::simd_caps().avx512vpopcntdq {
+            if cfg!(target_feature = "avx512vpopcntdq") {
                 let vpc = unsafe { crate::backend::kernels_avx512::popcount(&a) };
                 assert_eq!(scalar, vpc, "popcount scalar≠vpopcntdq at n={}: {} vs {}", n, scalar, vpc);
             }
@@ -670,10 +670,10 @@ mod tests {
         assert_eq!(hamming_scalar(&a, &b), expected, "scalar large");
 
         assert_eq!(hamming_u64x8(&a, &b), expected, "u64x8 large");
-        if crate::simd_caps::simd_caps().avx512bw {
+        if cfg!(target_feature = "avx512bw") {
             assert_eq!(unsafe { hamming_avx512bw(&a, &b) }, expected, "avx512bw large");
         }
-        if crate::simd_caps::simd_caps().avx512vpopcntdq && crate::simd_caps::simd_caps().avx512bw {
+        if cfg!(target_feature = "avx512vpopcntdq") && cfg!(target_feature = "avx512bw") {
             assert_eq!(
                 unsafe { crate::backend::kernels_avx512::hamming_distance(&a, &b) },
                 expected,
@@ -797,10 +797,10 @@ mod tests {
 
             assert_eq!(hamming_scalar(&a, &b), 0, "scalar identical n={}", n);
             assert_eq!(hamming_u64x8(&a, &b), 0, "u64x8 identical n={}", n);
-            if crate::simd_caps::simd_caps().avx512bw {
+            if cfg!(target_feature = "avx512bw") {
                 assert_eq!(unsafe { hamming_avx512bw(&a, &b) }, 0, "bw identical n={}", n);
             }
-            if crate::simd_caps::simd_caps().avx512vpopcntdq && crate::simd_caps::simd_caps().avx512bw {
+            if cfg!(target_feature = "avx512vpopcntdq") && cfg!(target_feature = "avx512bw") {
                 assert_eq!(
                     unsafe { crate::backend::kernels_avx512::hamming_distance(&a, &b) },
                     0,

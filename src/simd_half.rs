@@ -361,7 +361,7 @@ pub fn cast_f16_to_f32_batch(src: &[F16], dst: &mut [f32]) {
 
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd_caps::simd_caps().f16c && crate::simd_caps::simd_caps().avx {
+        if crate::simd_caps::simd_caps().f16c && cfg!(target_feature = "avx") {
             // SAFETY: `F16` is `#[repr(transparent)] struct F16(pub u16)`
             // (per `hpc::quantized::F16`). Slice reinterpretation is
             // bit-pattern preserving. Runtime feature detection above
@@ -400,7 +400,7 @@ pub fn cast_f32_to_f16_batch(src: &[f32], dst: &mut [F16]) {
 
     #[cfg(target_arch = "x86_64")]
     {
-        if crate::simd_caps::simd_caps().f16c && crate::simd_caps::simd_caps().avx {
+        if crate::simd_caps::simd_caps().f16c && cfg!(target_feature = "avx") {
             // SAFETY: same as cast_f16_to_f32_batch — `F16` is
             // repr(transparent) over u16; runtime feature gate ensures
             // F16C is present.

@@ -1,12 +1,12 @@
-//! SIMD polyfill — `crate::simd::F32x16` dispatches via `LazyLock<Tier>`.
-//!
-//! Same pattern as `backend/native.rs`: detect once, dispatch forever.
-//! AVX-512 → AVX2 → Scalar. Consumer writes `crate::simd::F32x16`. Period.
+//! SIMD polyfill — `crate::simd::F32x16` and friends, dispatched at compile
+//! time. Consumer writes `crate::simd::F32x16`. Period.
 //!
 //! When `std::simd` stabilizes: swap this file. Zero consumer changes.
 //!
-//! The `Tier` above is runtime detection. The SIMD *types* are chosen at
-//! compile time, one realization per build, from the target features:
+//! There is no runtime detection here. The SIMD types are chosen at compile
+//! time, one realization per build, from the target features (the one
+//! runtime-dispatch variant is `crate::simd_runtime`, behind
+//! `--features runtime-dispatch`):
 //!
 //! * x86_64 `avx512f`: `simd_avx512.rs`.
 //! * x86_64 `avx2`, no `avx512f`: `simd_avx2.rs`. This arm is also what a
@@ -24,139 +24,6 @@
 //! including v2. Calling it directly on a CPU without AVX2 faults with
 //! SIGILL, and on the v2 arm no startup check catches it. Use the types
 //! re-exported from `crate::simd`.
-
-#[cfg(feature = "std")]
-use std::sync::LazyLock;
-
-// On i686 / wasm32 / etc. only the `Scalar` variant is constructed —
-// `detect_tier()`'s feature-detection blocks are `target_arch = "x86_64"`
-// or `"aarch64"` gated, both false on i686. Without `dead_code` allowance
-// the `-D warnings` build fails with `variants ... are never constructed`.
-// Note: this `Tier` enum is *runtime* dispatch only. On `wasm32 +
-// target_feature = "simd128"` the SIMD *types* are NOT scalar — they come
-// from the compile-time `simd_wasm::wasm32_simd` v128 backend (re-exported
-// below); `detect_tier()` simply has no wasm arm, so the runtime tier stays
-// `Scalar`.
-#[allow(dead_code)]
-#[derive(Clone, Copy, PartialEq, Debug)]
-#[repr(u8)]
-enum Tier {
-    Avx512 = 1,
-    Avx2 = 2,
-    /// ARM NEON 128-bit + dotprod (Pi 5 / A76+). 4× int8 throughput.
-    NeonDotProd = 3,
-    /// ARM NEON 128-bit baseline (Pi 3/4 / A53/A72). Pure float SIMD.
-    Neon = 4,
-    Scalar = 5,
-}
-
-impl Tier {
-    /// Inverse of `as u8` — used by the no_std `critical_section`
-    /// polyfill below so we can stash a `Tier` into an `AtomicU8`.
-    #[allow(dead_code)]
-    #[inline(always)]
-    fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Tier::Avx512,
-            2 => Tier::Avx2,
-            3 => Tier::NeonDotProd,
-            4 => Tier::Neon,
-            _ => Tier::Scalar,
-        }
-    }
-}
-
-/// Detect the best SIMD tier the current CPU supports.
-///
-/// Pulled out of the original `LazyLock::new` closure so it can be
-/// reused by both the `std` and `no_std` cache implementations below.
-#[allow(dead_code)]
-fn detect_tier() -> Tier {
-    #[cfg(all(feature = "std", target_arch = "x86_64"))]
-    {
-        if is_x86_feature_detected!("avx512f") {
-            return Tier::Avx512;
-        }
-        if is_x86_feature_detected!("avx2") {
-            return Tier::Avx2;
-        }
-    }
-    #[cfg(all(feature = "std", target_arch = "aarch64"))]
-    {
-        // NEON is mandatory on aarch64 — always available.
-        // dotprod (ARMv8.2+) distinguishes Pi 5 from Pi 3/4.
-        if std::arch::is_aarch64_feature_detected!("dotprod") {
-            return Tier::NeonDotProd;
-        }
-        return Tier::Neon;
-    }
-    #[cfg(all(not(feature = "std"), target_arch = "aarch64"))]
-    {
-        // No runtime feature detection available without std — fall back
-        // to whatever the compile-time target features advertise.
-        #[cfg(target_feature = "dotprod")]
-        return Tier::NeonDotProd;
-        #[cfg(not(target_feature = "dotprod"))]
-        return Tier::Neon;
-    }
-    #[cfg(all(not(feature = "std"), target_arch = "x86_64"))]
-    {
-        // No `is_x86_feature_detected!` without std — pick the highest
-        // tier whose features were enabled at compile time.
-        #[cfg(target_feature = "avx512f")]
-        return Tier::Avx512;
-        #[cfg(all(not(target_feature = "avx512f"), target_feature = "avx2"))]
-        return Tier::Avx2;
-    }
-    #[allow(unreachable_code)]
-    Tier::Scalar
-}
-
-// ── std path: original `LazyLock`-backed cache ───────────────────────
-#[cfg(feature = "std")]
-static TIER: LazyLock<Tier> = LazyLock::new(detect_tier);
-
-#[cfg(feature = "std")]
-#[inline(always)]
-#[allow(dead_code)]
-fn tier() -> Tier {
-    *TIER
-}
-
-// ── no_std path: portable-atomic + critical-section polyfill ────────
-#[cfg(all(not(feature = "std"), feature = "portable-atomic-critical-section"))]
-use portable_atomic::{AtomicU8, Ordering};
-
-#[cfg(all(not(feature = "std"), feature = "portable-atomic-critical-section"))]
-static TIER_INIT: AtomicU8 = AtomicU8::new(0);
-
-#[cfg(all(not(feature = "std"), feature = "portable-atomic-critical-section"))]
-#[inline]
-#[allow(dead_code)]
-fn tier() -> Tier {
-    let cached = TIER_INIT.load(Ordering::Relaxed);
-    if cached != 0 {
-        return Tier::from_u8(cached);
-    }
-    critical_section::with(|_| {
-        let detected = detect_tier();
-        TIER_INIT.store(detected as u8, Ordering::Relaxed);
-        detected
-    })
-}
-
-// ── no_std path with no polyfill: compile-time fallback ──────────────
-#[cfg(all(not(feature = "std"), not(feature = "portable-atomic-critical-section")))]
-#[inline(always)]
-#[allow(dead_code)]
-fn tier() -> Tier {
-    detect_tier()
-}
-
-// BF16 tier detection in bf16_to_f32_batch() reads the one-time
-// `crate::simd_caps::simd_caps()` LazyLock snapshot, never a per-call
-// feature probe. The batch function uses as_chunks::<16>() +
-// as_chunks::<8>() for SIMD widths.
 
 // ============================================================================
 // Preferred SIMD lane widths — compile-time constants for array_windows

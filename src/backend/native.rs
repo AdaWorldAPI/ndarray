@@ -1,6 +1,7 @@
-//! SIMD dispatch: detect once, dispatch forever.
+//! SIMD dispatch, fixed at compile time.
 //!
-//! One `LazyLock` detects the CPU tier at first call.
+//! `TIER` is a constant chosen from the build's target features; there is
+//! no runtime CPU detection here.
 //! Every function is one line: `dispatch!(name(args) -> ret);`
 //! Adding a new function = adding one line. That's it.
 //!
@@ -8,13 +9,9 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use std::sync::LazyLock;
+// ─── Tier: fixed at compile time ───────────────────────────────────
 
-// ─── Tier detection: happens ONCE, at first access ─────────────────
-
-// On non-x86_64 targets (e.g. i686 / aarch64 / s390x cross-tests) only the
-// `Scalar` variant is ever constructed — the AVX detection block below is
-// gated `#[cfg(target_arch = "x86_64")]`. Without `dead_code` allowance the
+// A build constructs exactly one variant, so without `dead_code` allowance the
 // `-D warnings` build fails on i686 with `variants Avx512 and Avx2 are
 // never constructed`.
 #[allow(dead_code)]
@@ -25,22 +22,20 @@ enum Tier {
     Scalar,
 }
 
-static TIER: LazyLock<Tier> = LazyLock::new(|| {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if is_x86_feature_detected!("avx512f") {
-            return Tier::Avx512;
-        }
-        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-            return Tier::Avx2;
-        }
-    }
+/// The GEMM tier this build targets, fixed at compile time: the AVX-512
+/// kernels exist in builds that target AVX-512F, the AVX2 kernels in builds
+/// that target AVX2 + FMA, and everything else runs the scalar loops.
+const TIER: Tier = if cfg!(all(target_arch = "x86_64", target_feature = "avx512f")) {
+    Tier::Avx512
+} else if cfg!(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma")) {
+    Tier::Avx2
+} else {
     Tier::Scalar
-});
+};
 
 #[inline(always)]
 fn tier() -> Tier {
-    *TIER
+    TIER
 }
 
 // ─── Runtime GEMM tile constants ───────────────────────────────────
@@ -960,6 +955,9 @@ mod tests {
                 h = h.wrapping_mul(0x0100_0000_01b3);
             }
         }
+        // `gemm_f32` calls the external `matrixmultiply` crate, which selects
+        // its kernel from the running CPU, not from this build's target
+        // features, so the expected class comes from the CPU snapshot.
         #[cfg(target_arch = "x86_64")]
         let fma = crate::simd_caps::simd_caps().fma && crate::simd_caps::simd_caps().avx2;
         #[cfg(target_arch = "aarch64")]

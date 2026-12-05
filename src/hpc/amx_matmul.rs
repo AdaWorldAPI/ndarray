@@ -1482,7 +1482,7 @@ mod tests {
             }
             t.elapsed().as_secs_f64() * 1e3 / reps as f64
         };
-        let have_avx512 = crate::simd_caps::simd_caps().avx512f;
+        let have_avx512 = cfg!(target_feature = "avx512f");
         eprintln!("host amx={} avx512f={}", amx_available(), have_avx512);
         if !have_avx512 {
             eprintln!("no avx512f — skipping the F32x16 arm");
