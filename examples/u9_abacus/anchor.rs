@@ -22,8 +22,8 @@
 
 #![allow(dead_code)]
 
-use crate::kernels::{bits_as_i8, lanes_i64, Block, B_FLUSH_BLOCKS};
-use ndarray::simd::{I32x16, I8x64, U64x8, U8x64};
+use crate::kernels::{lanes_i64, Block, B_FLUSH_BLOCKS};
+use ndarray::simd::{I32x16, I8x64, ReinterpretBits, U64x8, U8x64};
 
 /// Lanes whose magnitude has bit 7 set, as a plane.
 #[inline(always)]
@@ -35,7 +35,7 @@ pub fn bit7(mag: U8x64) -> u64 {
 /// The prepared `b` side: `low7` as signed bytes and the bit-7 plane.
 #[inline(always)]
 pub fn split_anchor(b: U8x64) -> (I8x64, u64) {
-    (bits_as_i8(b & U8x64::splat(0x7F)), bit7(b))
+    ((b & U8x64::splat(0x7F)).reinterpret_as_i8(ReinterpretBits), bit7(b))
 }
 
 /// E4: four byte-dots, the two anchor dots against constant all-ones bytes.
@@ -100,7 +100,7 @@ impl AccE4 {
 /// negated magnitude.
 #[inline(always)]
 pub fn sign_bytes(negative: u64) -> I8x64 {
-    bits_as_i8(U8x64::mask_blend(negative, U8x64::splat(1), U8x64::splat(0xFF)))
+    U8x64::mask_blend(negative, U8x64::splat(1), U8x64::splat(0xFF)).reinterpret_as_i8(ReinterpretBits)
 }
 
 /// E3: three byte-dots, the anchor in one signed dot.

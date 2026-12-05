@@ -16,6 +16,16 @@ Branch `claude/codec9-carry-density`, probe `examples/carry_density`.
 - The sparse arm is REFUSED for sum folds. Use `PmMac` / `PmMacWide`.
 - Disables C1–C4 are red. Detail: closure matrix §14.
 
+## 2026-12-05 — RESULT: vector div_pm / rem_pm (EXO-535 §11 item 2)
+
+Branch `claude/codec9-vector-div`.
+- k = 1 and `rem_pm` read each lane's `⌈2^16/d⌉` with `lut_u8`, one table read per position (simd_stride), and share `PmDivisor`'s `mul_high` body.
+- k > 1 uses an exact f32 floor quotient.
+- AVX2 `I32x16::cast_f32` is vectorized.
+- 17/17 on all eight realizations. 13 disables red; one disable was green, its mask could never fire, so the mask was removed.
+- div: 558–630 → 74–81 ns/64 (AVX-512), 551–569 → 71.5 (AVX2). rem: 164 → 112 (AVX-512), 130–157 → 57.5 (AVX2).
+- The f32 path is faster on AVX-512 (rem 38–41) but regresses rem on AVX2 (168), so the table is kept for k = 1. Detail: closure matrix §13.
+
 ## 2026-12-05 — RESULT: D-CODEC9-CLOSURE-0 second pass, the order law and the rest of P × M
 
 `cmp_pm` (sign-magnitude order like IEEE: negatives reversed; never touched unordered), `min_pm`/
