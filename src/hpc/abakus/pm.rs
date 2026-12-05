@@ -900,8 +900,8 @@ pub fn rem_pm(a: Pm, b: Pm) -> PmQuotient {
     let zero = U8x64::splat(0);
     let both = touched(a) & touched(b);
     let by_zero = both & b.mag.cmpeq_mask(zero);
+    // `divrem` reads a zero divisor as 1, so its remainder there is already 0.
     let (_, r) = divrem(Mode::TowardZero, a.mag, b.mag, 1);
-    let r = U8x64::mask_blend(b.mag.cmpeq_mask(zero), r, zero);
     let pos = both & (a.pos | r.cmpeq_mask(zero));
     PmQuotient {
         q: PmProduct {
