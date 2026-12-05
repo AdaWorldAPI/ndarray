@@ -171,6 +171,8 @@ fn time(f: impl Fn() -> u64) -> f64 {
 }
 
 fn main() {
+    // The runtime feature report exists only on x86; other targets skip it.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     println!(
         "# avx2={} avx512f={} avx512bw={} (runtime); {} steps of 64 lanes",
         std::arch::is_x86_feature_detected!("avx2"),

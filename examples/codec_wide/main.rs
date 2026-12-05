@@ -195,15 +195,23 @@ fn blocks<const H: usize>(max: u32) -> Blocks<H> {
     (xs, ys, xa, ya)
 }
 
-fn time(label: &str, n: usize, mut f: impl FnMut() -> u32) -> f64 {
-    let mut best = f64::MAX;
-    for _ in 0..50 {
-        let t = Instant::now();
-        black_box(f());
-        best = best.min(t.elapsed().as_nanos() as f64 / n as f64);
+/// Best-of-50 time per arm, the arms interleaved: each sample runs every
+/// arm once, starting from a different arm each time, so cache, clock and
+/// thermal drift do not favour whichever arm happens to run first.
+fn time_interleaved(n: usize, arms: &mut [(&str, &mut dyn FnMut() -> u32)]) {
+    let k = arms.len();
+    let mut best = vec![f64::MAX; k];
+    for sample in 0..50 {
+        for j in 0..k {
+            let a = (sample + j) % k;
+            let t = Instant::now();
+            black_box((arms[a].1)());
+            best[a] = best[a].min(t.elapsed().as_nanos() as f64 / n as f64);
+        }
     }
-    println!("{label:<52} {best:>8.2} ns per 64 lanes");
-    best
+    for (a, (label, _)) in arms.iter().enumerate() {
+        println!("{label:<52} {:>8.2} ns per 64 lanes", best[a]);
+    }
 }
 
 /// Folds four stripes into one `u32`, so no arm's work is dead.
@@ -240,30 +248,38 @@ fn run<const H: usize>(name: &str, max: u32) {
     // `Native` through memory and time the harness, not the product).
     let (xs, ys, nx, ny) = black_box((&xs[..n], &ys[..n], &nx[..n], &ny[..n]));
     let red = |acc: U32x16| acc.to_array().iter().fold(0u32, |a, &v| a ^ v);
-    time(&format!("{name} SPLIT crosswise"), n, || {
+    let mut split = || {
         let mut acc = U32x16::splat(0);
         for (x, y) in xs.iter().zip(ys) {
             acc = acc + sink(mul_split(*x, *y));
         }
         red(acc)
-    });
-    time(&format!("{name} NATIVE u16 (inputs already u16)"), n, || {
+    };
+    let mut native = || {
         let mut acc = U32x16::splat(0);
         for (x, y) in nx.iter().zip(ny) {
             acc = acc + sink(mul_native(*x, *y));
         }
         red(acc)
-    });
-    time(&format!("{name} DECODE split -> u16, then NATIVE"), n, || {
+    };
+    let mut decoded = || {
         let mut acc = U32x16::splat(0);
         for (x, y) in xs.iter().zip(ys) {
             acc = acc + sink(mul_native(decode(*x), decode(*y)));
         }
         red(acc)
-    });
+    };
+    let (l1, l2, l3) = (
+        format!("{name} SPLIT crosswise"),
+        format!("{name} NATIVE u16 (inputs already u16)"),
+        format!("{name} DECODE split -> u16, then NATIVE"),
+    );
+    time_interleaved(n, &mut [(&l1, &mut split), (&l2, &mut native), (&l3, &mut decoded)]);
 }
 
 fn main() {
+    // The runtime feature report exists only on x86; other targets skip it.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     println!(
         "# avx2={} avx512f={} avx512bw={} (runtime)",
         std::arch::is_x86_feature_detected!("avx2"),

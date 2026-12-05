@@ -16,8 +16,9 @@ Status: research only. No library API and no Codec9 change. The code-space choic
 | ABS closed | yes | yes: ABS(−511) = 511 |
 | Magnitude width | 9 / 10 bits, same for both signs | 10 / 11 bits, but only for one value |
 | Polarity laws (`lift_odd` / `lift_even` / `lift_xor`) | carry over unchanged | `lift_odd` breaks at the top code (an odd function of +512 needs −512) |
+| Width-dependent contracts (`PmProduct`, `PmSum` carry, `MAC_STEPS`) | need wider forms: an exact product reaches 511² = 261 121 (18 bits) / 1023² (20 bits), past `PmProduct`'s two bytes | the same, plus the one-sided top code |
 
-So the asymmetric range costs NEG closure and the never-touched code. A numeric-only asymmetric encoding is coherent as a separate encoding, but it is not a P×M codec in the Codec9 sense. Every P×M algebra in `abakus::pm` assumes the symmetric shape.
+So the asymmetric range costs NEG closure and the never-touched code. The symmetric range keeps the polarity laws, but not the width-dependent contracts in the last row; those need new carriers either way. A numeric-only asymmetric encoding is coherent as a separate encoding, but it is not a P×M codec in the Codec9 sense. Every P×M algebra in `abakus::pm` assumes the symmetric shape.
 
 ## Gate 2: the exact magnitude product
 
@@ -33,23 +34,23 @@ Arms:
 - **DECODE + NATIVE:** split planes widened to `u16` lanes, then NATIVE.
 
 Evidence:
-- Both arms equal a u64 oracle on every magnitude pair: 512² for Codec10, 1024² for Codec11.
+- Both arms equal a u64 oracle on every pair of magnitudes in 0..=511 (Codec10, 512²) and 0..=1023 (Codec11, 1024²). That covers the symmetric ranges only; the asymmetric endpoints +512 / +1024 are not tested.
 - Disables, each tripping the oracle: W1 a·k term dropped; W2 h·k term dropped; W3 digit weight 2^d ignored; W4 h·k as OR; W5 native high half dropped.
 
-ns per 64-lane product (best of 50, two passes, slices black-boxed once). AVX-512 is the default config on an avx512bw Xeon; AVX2 is `.cargo/config-v3.toml`:
+ns per 64-lane product (best of 50, two passes, slices black-boxed once, the three arms interleaved per sample with a rotating first arm). AVX-512 is the default config on an avx512bw Xeon; AVX2 is `.cargo/config-v3.toml`:
 
 | arm | Codec10 AVX-512 | Codec10 AVX2 | Codec11 AVX-512 | Codec11 AVX2 |
 |---|---|---|---|---|
-| NATIVE u16 | 3.16–3.17 | 4.1–4.8 | 3.16–3.47 | 4.1–4.8 |
-| DECODE split → u16, then NATIVE | 6.7 | 21.8–25.6 | 7.7–8.3 | 28–32 |
-| SPLIT crosswise | 7.5 | 22–26 | 17.7–19.4 | 72–85 |
+| NATIVE u16 | 3.7–4.5 | 4.7–4.8 | 3.6 | 4.7–4.8 |
+| DECODE split → u16, then NATIVE | 7.9–9.0 | 23.7–23.8 | 8.6 | 32.1–32.9 |
+| SPLIT crosswise | 8.9–9.4 | 26.2 | 20.1 | 82–85 |
 
 Bytes per 64 lanes, including P: split 80 (Codec10) / 88 (Codec11); native u16 136.
 
 Findings:
-- The crosswise product never wins. It is 2.4× (Codec10) and 5.6–6.1× (Codec11) the native cost on AVX-512, and 5–18× on AVX2. Each extra high digit adds two masked selections and widenings plus 2H−1 more AND terms. The native arm is one `mullo` and one `mul_high` whatever the width.
+- The crosswise product never wins. It is 2.0–2.4× (Codec10) and 4.4–5.6× (Codec11) the native cost on AVX-512, and 5.5–18× on AVX2. Each extra high digit adds two masked selections and widenings plus 2H−1 more AND terms. The native arm is one `mullo` and one `mul_high` whatever the width.
 - REFUSE split crosswise as the compute form.
-- Split planes remain a candidate storage form: 80 / 88 bytes against 136, decoded to `u16` at use. Decoding costs 2.1–2.6× native per product on AVX-512, and 5–7× on AVX2 (whose `U8x64` masks are array-backed). It pays only if a workload is bandwidth-bound enough for the 35–41 % smaller footprint to exceed that. Not measured; the probe's data is L2-resident.
+- Split planes remain a candidate storage form: 80 / 88 bytes against 136, decoded to `u16` at use. Decoding costs 2.0–2.4× native per product on AVX-512, and 5–7× on AVX2 (whose `U8x64` masks are array-backed). It pays only if a workload is bandwidth-bound enough for the 35–41 % smaller footprint to exceed that. Not measured; the probe's data is L2-resident.
 - An earlier probe run boxed each element and timed a 128-byte struct copy, which put NATIVE behind DECODE. Box slices, not elements.
 
 Not covered: Gate 1 (add/sub, carry and demotion, order); Gate 3 (LUT10/11, division); Gate 4 (all backends, distributions, streamed bandwidth, relevance to resident Cube/NSL/NNUE). HalfKA |w| = 1294 exceeds Codec11, so no NNUE re-encoding follows from this.
