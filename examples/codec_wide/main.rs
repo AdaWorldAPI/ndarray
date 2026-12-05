@@ -235,26 +235,29 @@ fn run<const H: usize>(name: &str, max: u32) {
     );
     // Time over the first 1024 blocks (L2-resident).
     let n = xs.len().min(1024);
-    let (xs, ys, nx, ny) = (&xs[..n], &ys[..n], &nx[..n], &ny[..n]);
+    // The slices are opaque to the optimizer once; the elements are read
+    // as plain loads (a `black_box` per element would force a 128-byte
+    // `Native` through memory and time the harness, not the product).
+    let (xs, ys, nx, ny) = black_box((&xs[..n], &ys[..n], &nx[..n], &ny[..n]));
     let red = |acc: U32x16| acc.to_array().iter().fold(0u32, |a, &v| a ^ v);
     time(&format!("{name} SPLIT crosswise"), n, || {
         let mut acc = U32x16::splat(0);
         for (x, y) in xs.iter().zip(ys) {
-            acc = acc + sink(mul_split(black_box(*x), black_box(*y)));
+            acc = acc + sink(mul_split(*x, *y));
         }
         red(acc)
     });
     time(&format!("{name} NATIVE u16 (inputs already u16)"), n, || {
         let mut acc = U32x16::splat(0);
         for (x, y) in nx.iter().zip(ny) {
-            acc = acc + sink(mul_native(black_box(*x), black_box(*y)));
+            acc = acc + sink(mul_native(*x, *y));
         }
         red(acc)
     });
     time(&format!("{name} DECODE split -> u16, then NATIVE"), n, || {
         let mut acc = U32x16::splat(0);
         for (x, y) in xs.iter().zip(ys) {
-            acc = acc + sink(mul_native(decode(black_box(*x)), decode(black_box(*y))));
+            acc = acc + sink(mul_native(decode(*x), decode(*y)));
         }
         red(acc)
     });
