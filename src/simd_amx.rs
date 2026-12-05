@@ -483,13 +483,13 @@ pub fn vnni_matvec_scalar(table: &[u8], energy_i8: &[i8], result: &mut [i32], n:
 pub fn matvec_dispatch(table: &[u8], energy_i8: &[i8], result: &mut [i32], n: usize) {
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx512vnni") {
+        if crate::simd_caps::simd_caps().avx512vnni {
             unsafe {
                 vnni_matvec(table, energy_i8, result, n);
             }
             return;
         }
-        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni") {
+        if crate::simd_caps::simd_caps().avx2 && crate::simd_caps::simd_caps().avxvnni {
             unsafe {
                 vnni2_matvec(table, energy_i8, result, n);
             }
@@ -583,7 +583,7 @@ mod tests {
         assert!(result[0] > 0);
 
         #[cfg(target_arch = "x86_64")]
-        eprintln!("VNNI available: {}", is_x86_feature_detected!("avx512vnni"));
+        eprintln!("VNNI available: {}", crate::simd_caps::simd_caps().avx512vnni);
         eprintln!("Dispatch result[0]: {}", result[0]);
     }
 

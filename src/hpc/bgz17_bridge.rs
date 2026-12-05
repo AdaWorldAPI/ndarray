@@ -35,233 +35,54 @@ pub struct Base17 {
 }
 
 // ============================================================================
-// Multi-versioned L1 kernel: AVX-512 → AVX2 → scalar. One binary, all ISAs.
+// Kernels: one body each on `crate::simd::I32x16`, whose backend
+// (AVX-512 / AVX2 / NEON / wasm / scalar) `crate::simd` selects at compile
+// time. Dims 0..16 go through one 16-lane vector; dim 16 is added scalar.
 // ============================================================================
 
-type L1Fn = unsafe fn(&[i16; 17], &[i16; 17]) -> u32;
+/// Per-dimension L1 weights for dims 0..16 (dim 16 has weight 1): dim 0
+/// weighs 20, dims 1..=6 weigh 3, the rest 1, as in the bgz17 crate's
+/// `Base17::l1_weighted`.
+const WEIGHT_VEC: [i32; 16] = [20, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1];
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn l1_avx512(a: &[i16; 17], b: &[i16; 17]) -> u32 {
+#[inline]
+fn l1_kernel(a: &[i16; 17], b: &[i16; 17]) -> u32 {
     let va = crate::simd::I32x16::from_i16_slice(a);
     let vb = crate::simd::I32x16::from_i16_slice(b);
-    let abs_diff = (va - vb).abs();
-    let sum16 = abs_diff.reduce_sum() as u32;
-    // 17th dim scalar
-    let d16 = (a[16] as i32 - b[16] as i32).unsigned_abs();
-    sum16 + d16
+    let sum16 = (va - vb).abs().reduce_sum() as u32;
+    sum16 + (a[16] as i32 - b[16] as i32).unsigned_abs()
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn l1_avx2(a: &[i16; 17], b: &[i16; 17]) -> u32 {
+#[inline]
+fn l1_weighted_kernel(a: &[i16; 17], b: &[i16; 17]) -> u32 {
     let va = crate::simd::I32x16::from_i16_slice(a);
     let vb = crate::simd::I32x16::from_i16_slice(b);
-    let abs_diff = (va - vb).abs();
-    let sum16 = abs_diff.reduce_sum() as u32;
-    // 17th dim scalar
-    let d16 = (a[16] as i32 - b[16] as i32).unsigned_abs();
-    sum16 + d16
-}
-
-fn l1_scalar(a: &[i16; 17], b: &[i16; 17]) -> u32 {
-    let mut d = 0u32;
-    for i in 0..17 {
-        d += (a[i] as i32 - b[i] as i32).unsigned_abs();
-    }
-    d
-}
-
-static L1_KERNEL: std::sync::LazyLock<L1Fn> = std::sync::LazyLock::new(|| {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if is_x86_feature_detected!("avx512f") {
-            return l1_avx512 as L1Fn;
-        }
-        if is_x86_feature_detected!("avx2") {
-            return l1_avx2 as L1Fn;
-        }
-    }
-    l1_scalar as L1Fn
-});
-
-// ============================================================================
-// Multi-versioned L1-weighted kernel: AVX-512 → AVX2 → scalar.
-// ============================================================================
-
-type L1WeightedFn = unsafe fn(&[i16; 17], &[i16; 17]) -> u32;
-
-const WEIGHT_VEC: [i32; 16] = [20, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn l1_weighted_avx512(a: &[i16; 17], b: &[i16; 17]) -> u32 {
-    let va = crate::simd::I32x16::from_i16_slice(a);
-    let vb = crate::simd::I32x16::from_i16_slice(b);
-    let abs_diff = (va - vb).abs();
     let vw = crate::simd::I32x16::from_array(WEIGHT_VEC);
-    let weighted = abs_diff * vw;
-    let sum16 = weighted.reduce_sum() as u32;
-    // 17th dim: weight = 1
-    let d16 = (a[16] as i32 - b[16] as i32).unsigned_abs();
-    sum16 + d16
+    let sum16 = ((va - vb).abs() * vw).reduce_sum() as u32;
+    sum16 + (a[16] as i32 - b[16] as i32).unsigned_abs()
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn l1_weighted_avx2(a: &[i16; 17], b: &[i16; 17]) -> u32 {
+#[inline]
+fn sign_agreement_kernel(a: &[i16; 17], b: &[i16; 17]) -> u32 {
     let va = crate::simd::I32x16::from_i16_slice(a);
     let vb = crate::simd::I32x16::from_i16_slice(b);
-    let abs_diff = (va - vb).abs();
-    let vw = crate::simd::I32x16::from_array(WEIGHT_VEC);
-    let weighted = abs_diff * vw;
-    let sum16 = weighted.reduce_sum() as u32;
-    let d16 = (a[16] as i32 - b[16] as i32).unsigned_abs();
-    sum16 + d16
+    // Equal signs <=> the XOR of the sign-extended lanes is non-negative.
+    let count16 = (va ^ vb).cmpge_zero_mask().count_ones();
+    count16 + u32::from((a[16] >= 0) == (b[16] >= 0))
 }
 
-fn l1_weighted_scalar(a: &[i16; 17], b: &[i16; 17]) -> u32 {
-    let mut d = 0u32;
-    for i in 0..17 {
-        let diff = (a[i] as i32 - b[i] as i32).unsigned_abs();
-        let weight = if i == 0 {
-            20
-        } else if i < 7 {
-            3
-        } else {
-            1
-        };
-        d += diff * weight;
-    }
-    d
-}
-
-static L1_WEIGHTED_KERNEL: std::sync::LazyLock<L1WeightedFn> = std::sync::LazyLock::new(|| {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if is_x86_feature_detected!("avx512f") {
-            return l1_weighted_avx512 as L1WeightedFn;
-        }
-        if is_x86_feature_detected!("avx2") {
-            return l1_weighted_avx2 as L1WeightedFn;
-        }
-    }
-    l1_weighted_scalar as L1WeightedFn
-});
-
-// ============================================================================
-// Multi-versioned sign_agreement kernel: AVX-512 → AVX2 → scalar.
-// ============================================================================
-
-type SignAgreementFn = unsafe fn(&[i16; 17], &[i16; 17]) -> u32;
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn sign_agreement_avx512(a: &[i16; 17], b: &[i16; 17]) -> u32 {
+#[inline]
+fn xor_bind_kernel(a: &[i16; 17], b: &[i16; 17]) -> [i16; 17] {
     let va = crate::simd::I32x16::from_i16_slice(a);
     let vb = crate::simd::I32x16::from_i16_slice(b);
-    let xor = va ^ vb;
-    let mask = xor.cmpge_zero_mask();
-    let count16 = mask.count_ones();
-    // 17th dim
-    let same17 = if (a[16] >= 0) == (b[16] >= 0) { 1u32 } else { 0u32 };
-    count16 + same17
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn sign_agreement_avx2(a: &[i16; 17], b: &[i16; 17]) -> u32 {
-    let va = crate::simd::I32x16::from_i16_slice(a);
-    let vb = crate::simd::I32x16::from_i16_slice(b);
-    let xor = va ^ vb;
-    let mask = xor.cmpge_zero_mask();
-    let count16 = mask.count_ones();
-    // 17th dim
-    let same17 = if (a[16] >= 0) == (b[16] >= 0) { 1u32 } else { 0u32 };
-    count16 + same17
-}
-
-fn sign_agreement_scalar(a: &[i16; 17], b: &[i16; 17]) -> u32 {
-    let mut count = 0u32;
-    for i in 0..17 {
-        if (a[i] >= 0) == (b[i] >= 0) {
-            count += 1;
-        }
-    }
-    count
-}
-
-static SIGN_AGREEMENT_KERNEL: std::sync::LazyLock<SignAgreementFn> = std::sync::LazyLock::new(|| {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if is_x86_feature_detected!("avx512f") {
-            return sign_agreement_avx512 as SignAgreementFn;
-        }
-        if is_x86_feature_detected!("avx2") {
-            return sign_agreement_avx2 as SignAgreementFn;
-        }
-    }
-    sign_agreement_scalar as SignAgreementFn
-});
-
-// ============================================================================
-// Multi-versioned xor_bind kernel: AVX-512 → AVX2 → scalar.
-// ============================================================================
-
-type XorBindFn = unsafe fn(&[i16; 17], &[i16; 17]) -> [i16; 17];
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn xor_bind_avx512(a: &[i16; 17], b: &[i16; 17]) -> [i16; 17] {
-    let va = crate::simd::I32x16::from_i16_slice(a);
-    let vb = crate::simd::I32x16::from_i16_slice(b);
-    let xored = va ^ vb; // BitXor trait
-    let narrow = xored.to_i16_array(); // narrow i32→i16
+    // The low 16 bits of the XOR of two sign-extended lanes are the XOR
+    // of the i16 inputs, so narrowing is exact.
+    let narrow = (va ^ vb).to_i16_array();
     let mut dims = [0i16; 17];
     dims[..16].copy_from_slice(&narrow);
     dims[16] = (a[16] as u16 ^ b[16] as u16) as i16;
     dims
 }
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn xor_bind_avx2(a: &[i16; 17], b: &[i16; 17]) -> [i16; 17] {
-    let va = crate::simd::I32x16::from_i16_slice(a);
-    let vb = crate::simd::I32x16::from_i16_slice(b);
-    let xored = va ^ vb; // BitXor trait
-    let narrow = xored.to_i16_array(); // narrow i32→i16
-    let mut dims = [0i16; 17];
-    dims[..16].copy_from_slice(&narrow);
-    dims[16] = (a[16] as u16 ^ b[16] as u16) as i16;
-    dims
-}
-
-fn xor_bind_scalar(a: &[i16; 17], b: &[i16; 17]) -> [i16; 17] {
-    let mut dims = [0i16; 17];
-    for i in 0..17 {
-        dims[i] = (a[i] as u16 ^ b[i] as u16) as i16;
-    }
-    dims
-}
-
-static XOR_BIND_KERNEL: std::sync::LazyLock<XorBindFn> = std::sync::LazyLock::new(|| {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if is_x86_feature_detected!("avx512f") {
-            return xor_bind_avx512 as XorBindFn;
-        }
-        if is_x86_feature_detected!("avx2") {
-            return xor_bind_avx2 as XorBindFn;
-        }
-    }
-    xor_bind_scalar as XorBindFn
-});
-
-// ============================================================================
-// Multi-versioned inject_noise kernel: AVX-512 → AVX2 → scalar.
-// ============================================================================
-
-type InjectNoiseFn = unsafe fn(&[i16; 17], i16, u64) -> [i16; 17];
 
 /// Deterministic PRNG step (PCG-like LCG).
 #[inline(always)]
@@ -277,84 +98,69 @@ fn noise_from_state(state: u64, scale: i16) -> i16 {
     ((state >> 33) as i16).wrapping_mul(scale) >> 15
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn inject_noise_avx512(dims: &[i16; 17], scale: i16, seed: u64) -> [i16; 17] {
-    // Generate 16 noise values via PRNG
+#[inline]
+fn inject_noise_kernel(dims: &[i16; 17], scale: i16, seed: u64) -> [i16; 17] {
     let mut state = seed;
     let mut noise_vals = [0i32; 16];
-    for i in 0..16 {
+    for v in &mut noise_vals {
         prng_step(&mut state);
-        noise_vals[i] = noise_from_state(state, scale) as i32;
+        *v = noise_from_state(state, scale) as i32;
     }
-    // Load dims as i32, add noise, clamp to i16 range
     let vd = crate::simd::I32x16::from_i16_slice(dims);
     let vn = crate::simd::I32x16::from_array(noise_vals);
-    let sum = vd + vn;
-    let lo = crate::simd::I32x16::splat(-32768);
-    let hi = crate::simd::I32x16::splat(32767);
-    let clamped = sum.simd_min(hi).simd_max(lo);
-    let narrow = clamped.to_i16_array();
+    // i16 + i16 fits in i32; clamping to the i16 range is i16 saturating_add.
+    let clamped = (vd + vn)
+        .simd_min(crate::simd::I32x16::splat(i16::MAX as i32))
+        .simd_max(crate::simd::I32x16::splat(i16::MIN as i32));
     let mut result = [0i16; 17];
-    result[..16].copy_from_slice(&narrow);
-    // 17th dim
+    result[..16].copy_from_slice(&clamped.to_i16_array());
     prng_step(&mut state);
-    let n16 = noise_from_state(state, scale);
-    result[16] = dims[16].saturating_add(n16);
+    result[16] = dims[16].saturating_add(noise_from_state(state, scale));
     result
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn inject_noise_avx2(dims: &[i16; 17], scale: i16, seed: u64) -> [i16; 17] {
-    // Generate 16 noise values via PRNG
-    let mut state = seed;
-    let mut noise_vals = [0i32; 16];
-    for i in 0..16 {
-        prng_step(&mut state);
-        noise_vals[i] = noise_from_state(state, scale) as i32;
-    }
-    // Load dims as i32, add noise, clamp to i16 range
-    let vd = crate::simd::I32x16::from_i16_slice(dims);
-    let vn = crate::simd::I32x16::from_array(noise_vals);
-    let sum = vd + vn;
-    let lo = crate::simd::I32x16::splat(-32768);
-    let hi = crate::simd::I32x16::splat(32767);
-    let clamped = sum.simd_min(hi).simd_max(lo);
-    let narrow = clamped.to_i16_array();
-    let mut result = [0i16; 17];
-    result[..16].copy_from_slice(&narrow);
-    // 17th dim
-    prng_step(&mut state);
-    let n16 = noise_from_state(state, scale);
-    result[16] = dims[16].saturating_add(n16);
-    result
-}
+// Scalar oracles for the kernels above (test-only).
+#[cfg(test)]
+mod oracle {
+    use super::{noise_from_state, prng_step};
 
-fn inject_noise_scalar(dims: &[i16; 17], scale: i16, seed: u64) -> [i16; 17] {
-    let mut result = [0i16; 17];
-    result.copy_from_slice(dims);
-    let mut state = seed;
-    for d in 0..17 {
-        prng_step(&mut state);
-        let noise = noise_from_state(state, scale);
-        result[d] = result[d].saturating_add(noise);
+    pub fn l1(a: &[i16; 17], b: &[i16; 17]) -> u32 {
+        (0..17)
+            .map(|i| (a[i] as i32 - b[i] as i32).unsigned_abs())
+            .sum()
     }
-    result
-}
 
-static INJECT_NOISE_KERNEL: std::sync::LazyLock<InjectNoiseFn> = std::sync::LazyLock::new(|| {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if is_x86_feature_detected!("avx512f") {
-            return inject_noise_avx512 as InjectNoiseFn;
-        }
-        if is_x86_feature_detected!("avx2") {
-            return inject_noise_avx2 as InjectNoiseFn;
-        }
+    pub fn l1_weighted(a: &[i16; 17], b: &[i16; 17]) -> u32 {
+        (0..17)
+            .map(|i| {
+                let w = if i == 0 {
+                    20
+                } else if i < 7 {
+                    3
+                } else {
+                    1
+                };
+                (a[i] as i32 - b[i] as i32).unsigned_abs() * w
+            })
+            .sum()
     }
-    inject_noise_scalar as InjectNoiseFn
-});
+
+    pub fn sign_agreement(a: &[i16; 17], b: &[i16; 17]) -> u32 {
+        (0..17).filter(|&i| (a[i] >= 0) == (b[i] >= 0)).count() as u32
+    }
+
+    pub fn xor_bind(a: &[i16; 17], b: &[i16; 17]) -> [i16; 17] {
+        core::array::from_fn(|i| (a[i] as u16 ^ b[i] as u16) as i16)
+    }
+
+    pub fn inject_noise(dims: &[i16; 17], scale: i16, seed: u64) -> [i16; 17] {
+        let mut state = seed;
+        core::array::from_fn(|i| {
+            prng_step(&mut state);
+            dims[i].saturating_add(noise_from_state(state, scale))
+        })
+    }
+}
 
 /// SPO triple of Base17 patterns. 102 bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -417,8 +223,7 @@ impl Base17 {
     /// One binary serves all ISAs.
     #[inline]
     pub fn l1(&self, other: &Base17) -> u32 {
-        // SAFETY: LazyLock guarantees the selected kernel matches CPU features.
-        unsafe { L1_KERNEL(&self.dims, &other.dims) }
+        l1_kernel(&self.dims, &other.dims)
     }
 
     /// PCDVQ-informed L1: weight sign dimension 20x over mantissa.
@@ -432,8 +237,7 @@ impl Base17 {
     /// Runtime dispatch via LazyLock: AVX-512 -> AVX2 -> scalar.
     #[inline]
     pub fn l1_weighted(&self, other: &Base17) -> u32 {
-        // SAFETY: LazyLock guarantees the selected kernel matches CPU features.
-        unsafe { L1_WEIGHTED_KERNEL(&self.dims, &other.dims) }
+        l1_weighted_kernel(&self.dims, &other.dims)
     }
 
     /// Sign-bit agreement (out of 17) — multi-versioned kernel.
@@ -441,8 +245,7 @@ impl Base17 {
     /// Runtime dispatch via LazyLock: AVX-512 -> AVX2 -> scalar.
     #[inline]
     pub fn sign_agreement(&self, other: &Base17) -> u32 {
-        // SAFETY: LazyLock guarantees the selected kernel matches CPU features.
-        unsafe { SIGN_AGREEMENT_KERNEL(&self.dims, &other.dims) }
+        sign_agreement_kernel(&self.dims, &other.dims)
     }
 
     /// XOR bind: path composition in hyperdimensional space.
@@ -451,8 +254,7 @@ impl Base17 {
     /// Runtime dispatch via LazyLock: AVX-512 -> AVX2 -> scalar.
     #[inline]
     pub fn xor_bind(&self, other: &Base17) -> Base17 {
-        // SAFETY: LazyLock guarantees the selected kernel matches CPU features.
-        let dims = unsafe { XOR_BIND_KERNEL(&self.dims, &other.dims) };
+        let dims = xor_bind_kernel(&self.dims, &other.dims);
         Base17 { dims }
     }
 
@@ -497,8 +299,7 @@ impl Base17 {
     /// Runtime dispatch via LazyLock: AVX-512 -> AVX2 -> scalar.
     pub fn inject_noise(&self, cv: f32, seed: u64) -> Base17 {
         let scale = (cv * 32767.0).min(32767.0) as i16;
-        // SAFETY: LazyLock guarantees the selected kernel matches CPU features.
-        let dims = unsafe { INJECT_NOISE_KERNEL(&self.dims, scale, seed) };
+        let dims = inject_noise_kernel(&self.dims, scale, seed);
         Base17 { dims }
     }
 
@@ -568,6 +369,45 @@ impl PaletteEdge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every kernel equals its scalar oracle, on random values and on the
+    /// i16 extremes where the i32 widening and the noise clamp matter.
+    #[test]
+    fn kernels_match_scalar_oracles() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let edges = [i16::MIN, i16::MIN + 1, -1, 0, 1, i16::MAX - 1, i16::MAX];
+        for round in 0..2000 {
+            let mut pick = |r: u64| -> [i16; 17] {
+                core::array::from_fn(|_| {
+                    let v = next();
+                    if r % 3 == 0 {
+                        edges[(v % edges.len() as u64) as usize]
+                    } else {
+                        v as i16
+                    }
+                })
+            };
+            let (a, b) = (pick(round), pick(round + 1));
+            assert_eq!(l1_kernel(&a, &b), oracle::l1(&a, &b), "l1 {a:?} {b:?}");
+            assert_eq!(l1_weighted_kernel(&a, &b), oracle::l1_weighted(&a, &b));
+            assert_eq!(sign_agreement_kernel(&a, &b), oracle::sign_agreement(&a, &b));
+            assert_eq!(xor_bind_kernel(&a, &b), oracle::xor_bind(&a, &b));
+            let seed = next();
+            for scale in [i16::MIN, -1, 0, 1, 1000, i16::MAX] {
+                assert_eq!(
+                    inject_noise_kernel(&a, scale, seed),
+                    oracle::inject_noise(&a, scale, seed),
+                    "inject_noise scale {scale}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_golden_coverage() {

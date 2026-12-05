@@ -77,6 +77,13 @@ pub struct SimdCaps {
     /// Sierra Forest, Zen 5. This — not `avxvnniint8` — is what the 256-bit
     /// `u8×i8` kernel (`simd_amx::vnni2_dot_u8_i8`) requires.
     pub avxvnni: bool,
+    /// AVX (256-bit FP, VEX encoding). Required alongside `f16c` for the
+    /// 256-bit half-precision casts.
+    pub avx: bool,
+    /// F16C (`VCVTPH2PS` / `VCVTPS2PH`): IEEE half <-> f32 conversion.
+    pub f16c: bool,
+    /// BMI2 (`PDEP`/`PEXT`/`BZHI`/`SHLX`).
+    pub bmi2: bool,
     /// AVX-512 FP16 arithmetic (CPUID.07H.0H:EDX bit 23). Native
     /// `__m512h` operations (`_mm512_*_ph`). Present on Sapphire Rapids,
     /// Granite Rapids, Zen 4+. Bit is exposed for downstream substrate
@@ -149,6 +156,9 @@ impl SimdCaps {
             avx512bf16: false,
             avxvnniint8: false,
             avxvnni: false,
+            avx: false,
+            f16c: false,
+            bmi2: false,
             avx512fp16: false,
             avx512vp2intersect: false,
             amx_fp16: false,
@@ -201,6 +211,9 @@ impl SimdCaps {
             avx512bf16: is_x86_feature_detected!("avx512bf16"),
             avxvnniint8: is_x86_feature_detected!("avxvnniint8"),
             avxvnni: is_x86_feature_detected!("avxvnni"),
+            avx: is_x86_feature_detected!("avx"),
+            f16c: is_x86_feature_detected!("f16c"),
+            bmi2: is_x86_feature_detected!("bmi2"),
             avx512fp16,
             avx512vp2intersect,
             amx_fp16,
@@ -237,6 +250,9 @@ impl SimdCaps {
             avx512bf16: false,
             avxvnniint8: false,
             avxvnni: false,
+            avx: false,
+            f16c: false,
+            bmi2: false,
             avx512fp16: false,
             avx512vp2intersect: false,
             amx_fp16: false,
@@ -270,6 +286,9 @@ impl SimdCaps {
             avx512bf16: false,
             avxvnniint8: false,
             avxvnni: false,
+            avx: false,
+            f16c: false,
+            bmi2: false,
             avx512fp16: false,
             avx512vp2intersect: false,
             amx_fp16: false,
@@ -623,6 +642,9 @@ mod tests {
             avx512bf16: false,
             avxvnniint8: false,
             avxvnni: false,
+            avx: false,
+            f16c: false,
+            bmi2: false,
             avx512fp16: false,
             avx512vp2intersect: false,
             amx_fp16: true,

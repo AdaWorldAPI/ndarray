@@ -48,7 +48,7 @@ pub fn bf16_tile_gemm_16x16(a_bf16: &[u16], b_bf16: &[u16], c: &mut [f32], k: us
     assert_eq!(b_bf16.len(), k * 16);
     assert_eq!(c.len(), 16 * 16);
 
-    if amx_available() || is_x86_feature_detected!("avx512bf16") {
+    if amx_available() || crate::simd_caps::simd_caps().avx512bf16 {
         // Tile tiers want VNNI-packed B; pack per call (see `PackedBf16B` +
         // `bf16_tile_gemm_16x16_packed` to hoist this out of hot loops).
         let mut b_vnni = vec![0u16; k * 16];
@@ -66,7 +66,7 @@ pub fn bf16_tile_gemm_16x16(a_bf16: &[u16], b_bf16: &[u16], c: &mut [f32], k: us
 pub fn bf16_tile_gemm_tier() -> &'static str {
     if amx_available() {
         "AMX TDPBF16PS"
-    } else if is_x86_feature_detected!("avx512bf16") {
+    } else if crate::simd_caps::simd_caps().avx512bf16 {
         "AVX-512 VDPBF16PS"
     } else {
         "F32x16 FMA polyfill (bf16→f32 decode)"
@@ -264,7 +264,7 @@ fn dispatch_vnni(a_bf16: &[u16], a_row_stride: usize, b_vnni: &[u16], c: &mut [f
         unsafe {
             amx_path(a_bf16, a_row_stride, b_vnni, c, k);
         }
-    } else if is_x86_feature_detected!("avx512bf16") {
+    } else if crate::simd_caps::simd_caps().avx512bf16 {
         // SAFETY: runtime detection confirmed avx512f+avx512bf16.
         unsafe {
             avx512bf16_path(a_bf16, a_row_stride, b_vnni, c, k);
@@ -314,7 +314,7 @@ fn fallback_vnni(a_bf16: &[u16], a_row_stride: usize, b_vnni: &[u16], c: &mut [f
 /// this crate certifies, documented for float callers.
 ///
 /// # Safety
-/// Caller must have verified `is_x86_feature_detected!("avx512bf16")`.
+/// Caller must have verified `crate::simd_caps::simd_caps().avx512bf16`.
 #[target_feature(enable = "avx512f,avx512bf16")]
 unsafe fn avx512bf16_path(a_bf16: &[u16], a_row_stride: usize, b_vnni: &[u16], c: &mut [f32], k: usize) {
     use core::arch::x86_64::{
@@ -617,7 +617,7 @@ mod tests {
         fallback_path(&dense_rows(&slab, pitch, k), &b_rm, &mut c, k);
         assert_eq!(c, c_ref, "gather tier not exact");
 
-        if is_x86_feature_detected!("avx512bf16") {
+        if crate::simd_caps::simd_caps().avx512bf16 {
             let mut c = vec![0.0f32; 256];
             // SAFETY: detection checked above; slab holds 15·pitch + k.
             unsafe { avx512bf16_path(&slab, pitch, packed.data(), &mut c, k) };
@@ -709,7 +709,7 @@ mod tests {
 
     #[test]
     fn avx512bf16_path_matches_fallback() {
-        if !is_x86_feature_detected!("avx512bf16") {
+        if !crate::simd_caps::simd_caps().avx512bf16 {
             eprintln!("SKIP (honestly): no avx512bf16 on this host — Gotcha 9: a skipped test is not a passing test");
             return;
         }
@@ -757,7 +757,7 @@ mod tests {
     fn tile_parity_under_cpu_contention() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
-        if !amx_available() && !is_x86_feature_detected!("avx512bf16") {
+        if !amx_available() && !crate::simd_caps::simd_caps().avx512bf16 {
             eprintln!("SKIP (honestly): no tile/vector-bf16 tier on this host");
             return;
         }

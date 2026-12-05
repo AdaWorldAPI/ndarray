@@ -29,14 +29,16 @@ impl CpuCaps {
     /// Detect CPU capabilities at runtime.
     #[cfg(target_arch = "x86_64")]
     pub fn detect() -> Self {
+        // Read the process-wide `LazyLock` snapshot: detection runs once.
+        let caps = crate::simd_caps::simd_caps();
         Self {
-            has_avx2: std::arch::is_x86_feature_detected!("avx2"),
-            has_avx512f: std::arch::is_x86_feature_detected!("avx512f"),
-            has_avx512bw: std::arch::is_x86_feature_detected!("avx512bw"),
-            has_avx512vl: std::arch::is_x86_feature_detected!("avx512vl"),
-            has_avx512vpopcntdq: std::arch::is_x86_feature_detected!("avx512vpopcntdq"),
-            has_fma: std::arch::is_x86_feature_detected!("fma"),
-            has_bmi2: std::arch::is_x86_feature_detected!("bmi2"),
+            has_avx2: caps.avx2,
+            has_avx512f: caps.avx512f,
+            has_avx512bw: caps.avx512bw,
+            has_avx512vl: caps.avx512vl,
+            has_avx512vpopcntdq: caps.avx512vpopcntdq,
+            has_fma: caps.fma,
+            has_bmi2: caps.bmi2,
         }
     }
 

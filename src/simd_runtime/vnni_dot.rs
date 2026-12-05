@@ -157,7 +157,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn avxvnni_kernel_matches_scalar_reference() {
-        if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni")) {
+        if !(crate::simd_caps::simd_caps().avx2 && crate::simd_caps::simd_caps().avxvnni) {
             eprintln!("SKIPPED: host has no AVX-VNNI; kernel not executed");
             return;
         }

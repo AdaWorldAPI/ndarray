@@ -15,7 +15,7 @@
 //!
 //! `f16` type is nightly-only in Rust. But NEON fp16 instructions work on stable
 //! via inline asm with `u16` as carrier type:
-//!   - Detection: `is_aarch64_feature_detected!("fp16")` — stable
+//!   - Detection: `crate::simd_caps::simd_caps().fp16` — stable
 //!   - Execution: `asm!("fcvtl v0.4s, v0.4h")` — stable inline asm
 //!   - Type: `u16` (not `f16`) — stable
 //!
@@ -407,7 +407,7 @@ pub fn f16_to_f32_batch(input: &[u16], output: &mut [f32]) {
 
     #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_aarch64_feature_detected!("fp16") {
+        if crate::simd_caps::simd_caps().fp16 {
             // Pi 5 path: FCVTL (4× f16 → 4× f32 per instruction)
             let chunks = n / 4;
             for c in 0..chunks {
@@ -435,7 +435,7 @@ pub fn f32_to_f16_batch(input: &[f32], output: &mut [u16]) {
 
     #[cfg(target_arch = "aarch64")]
     {
-        if std::arch::is_aarch64_feature_detected!("fp16") {
+        if crate::simd_caps::simd_caps().fp16 {
             let chunks = n / 4;
             for c in 0..chunks {
                 let src: &[f32; 4] = input[c * 4..c * 4 + 4].try_into().unwrap();
