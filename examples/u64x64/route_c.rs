@@ -24,8 +24,7 @@ pub(crate) type P16 = [U16x32; 2];
 #[inline(always)]
 pub(crate) fn join(lo: u32, hi: u32) -> u64 {
     // C1: the high half must be shifted into rows 32..64.
-    let m = lo as u64 | (hi as u64) << 32;
-    m
+    lo as u64 | (hi as u64) << 32
 }
 
 /// Carry out of the wrapping add `low + p = sum`, as 0 or 1 per lane.

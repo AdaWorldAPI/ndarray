@@ -4,6 +4,9 @@
 //! Run: `cargo run --release --example u64x64 --features std -- <mode>`.
 #![allow(dead_code)]
 #![allow(clippy::needless_range_loop)]
+// `+=` / `|=` on `U8x64` exist only on some backends; the lab keeps the
+// spelled-out form so it builds on every realization.
+#![allow(clippy::assign_op_pattern)]
 
 mod fixture;
 mod harness;
@@ -821,7 +824,7 @@ impl Cfg {
     /// Untimed allocation check, then the timed measurement. `reset` runs
     /// untimed before each sample (together with the cache sweep).
     fn time<F: FnMut(), R: FnMut()>(&mut self, label: &str, mut f: F, mut reset: R) -> harness::Stats {
-        harness::assert_no_alloc(label, || f());
+        harness::assert_no_alloc(label, &mut f);
         reset();
         let sweep = &mut self.sweep;
         harness::measure(
