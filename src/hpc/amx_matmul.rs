@@ -558,7 +558,7 @@ pub fn matmul_bf16_to_f32(
 ///    nightly-only on Rust 1.95). 8 192 BF16×BF16 multiplies + 256 f32
 ///    accumulates per instruction.
 /// 2. **`VDPBF16PS`** (Cooper Lake, Cascade Lake AVX-512BF16, Zen 4+)
-///    when `is_x86_feature_detected!("avx512bf16")` is true. The
+///    when `crate::simd_caps::simd_caps().avx512bf16` is true. The
 ///    intrinsic `_mm512_dpbf16_ps` is stable on Rust 1.95 (no asm-byte
 ///    needed). Per instruction: 32 BF16×BF16 multiplies + 16 f32
 ///    accumulates, single-rounded. Handles arbitrary shapes — M / N
@@ -607,7 +607,7 @@ fn bf16_gemm_dispatch(a: &[BF16], b: &[BF16], c: &mut [f32], m: usize, n: usize,
 
     #[cfg(target_arch = "x86_64")]
     {
-        if std::is_x86_feature_detected!("avx512bf16") {
+        if crate::simd_caps::simd_caps().avx512bf16 {
             // SAFETY: feature-detected at runtime; the kernel is
             // `#[target_feature(enable = "avx512bf16,avx512f")]`.
             unsafe {
@@ -1025,7 +1025,7 @@ pub fn matmul_i8_to_i32(
         let a_u8: Vec<u8> = a_i8.iter().map(|&v| (v as i32 + 128) as u8).collect();
         crate::hpc::int8_tile_gemm::int8_gemm_amx_tiled(&a_u8, &b_i8, &mut c, m, n, k);
         subtract_i8_to_u8_bias(&mut c, &b_i8, m, n, k);
-    } else if cfg!(target_arch = "x86_64") && std::is_x86_feature_detected!("avx512vnni") {
+    } else if cfg!(target_arch = "x86_64") && crate::simd_caps::simd_caps().avx512vnni {
         // Tier 2 — AVX-512 VPDPBUSD zmm: 64 MACs per instruction, no
         // shape-alignment requirement (M/N/K all handled via per-block
         // trim and scalar K-tail). Same sign-shift bias trick as AMX.
@@ -1035,7 +1035,7 @@ pub fn matmul_i8_to_i32(
             crate::hpc::int8_tile_gemm::int8_gemm_vpdpbusd_zmm(&a_u8, &b_i8, &mut c, m, n, k);
         }
         subtract_i8_to_u8_bias(&mut c, &b_i8, m, n, k);
-    } else if cfg!(target_arch = "x86_64") && std::is_x86_feature_detected!("avxvnni") {
+    } else if cfg!(target_arch = "x86_64") && crate::simd_caps::simd_caps().avxvnni {
         // Tier 3 — AVX-VNNI ymm VPDPBUSD: 32 MACs per instruction.
         // Arrow Lake, Meteor Lake U, Alder Lake silicon that has
         // AVX-VNNI but dropped AVX-512. Same sign-shift bias trick.
@@ -1482,7 +1482,7 @@ mod tests {
             }
             t.elapsed().as_secs_f64() * 1e3 / reps as f64
         };
-        let have_avx512 = std::is_x86_feature_detected!("avx512f");
+        let have_avx512 = crate::simd_caps::simd_caps().avx512f;
         eprintln!("host amx={} avx512f={}", amx_available(), have_avx512);
         if !have_avx512 {
             eprintln!("no avx512f — skipping the F32x16 arm");

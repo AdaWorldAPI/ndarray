@@ -961,7 +961,7 @@ mod tests {
             }
         }
         #[cfg(target_arch = "x86_64")]
-        let fma = std::is_x86_feature_detected!("fma") && std::is_x86_feature_detected!("avx2");
+        let fma = crate::simd_caps::simd_caps().fma && crate::simd_caps::simd_caps().avx2;
         #[cfg(target_arch = "aarch64")]
         let fma = true;
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]

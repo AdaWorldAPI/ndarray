@@ -1142,7 +1142,7 @@ mod block_stop_probe {
     #[test]
     #[ignore]
     fn block_stop_probe() {
-        assert!(std::is_x86_feature_detected!("avx512f"));
+        assert!(crate::simd_caps::simd_caps().avx512f);
         eprintln!("realization: avx512f=true  MR={SGEMM_MR} NR={SGEMM_NR} MC={SGEMM_MC}");
         eprintln!(
             "{:>5} {:>5} {:>5} {:>4} | {:>10} {:>10} | {:>7} {:>8}",
@@ -1157,7 +1157,7 @@ mod block_stop_probe {
             let b = fill(k * n, 2);
             let mut c1 = vec![0.0f32; m * n];
             let mut c2 = vec![0.0f32; m * n];
-            // SAFETY: `is_x86_feature_detected!("avx512f")` asserted above, so
+            // SAFETY: `crate::simd_caps::simd_caps().avx512f` asserted above, so
             // both `#[target_feature]` callees may run; buffers are `m*k`,
             // `k*n`, `m*n` with the matching leading dimensions.
             unsafe {
@@ -1230,7 +1230,7 @@ mod blocked_extent_tests {
     /// the right product.
     #[test]
     fn sgemm_and_dgemm_blocked_reject_a_short_c() {
-        if !std::is_x86_feature_detected!("avx512f") {
+        if !crate::simd_caps::simd_caps().avx512f {
             return;
         }
         let (m, n, k, ldc) = (7, 16, 3, 16);

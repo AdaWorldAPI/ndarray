@@ -1363,7 +1363,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn vpdpbusd_zmm_matches_scalar() {
-        if !std::is_x86_feature_detected!("avx512vnni") {
+        if !crate::simd_caps::simd_caps().avx512vnni {
             eprintln!("avx512vnni not detected; skipping");
             return;
         }
@@ -1422,7 +1422,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn vpdpbusd_ymm_matches_scalar() {
-        if !std::is_x86_feature_detected!("avxvnni") {
+        if !crate::simd_caps::simd_caps().avxvnni {
             eprintln!("avxvnni not detected; skipping");
             return;
         }

@@ -153,10 +153,10 @@ fn tier() -> Tier {
     detect_tier()
 }
 
-// BF16 tier detection happens inline in bf16_to_f32_batch() via
-// is_x86_feature_detected!("avx512bf16") — no LazyLock needed.
-// The check is cheap (reads a cached cpuid result) and the batch
-// function uses as_chunks::<16>() + as_chunks::<8>() for SIMD widths.
+// BF16 tier detection in bf16_to_f32_batch() reads the one-time
+// `crate::simd_caps::simd_caps()` LazyLock snapshot, never a per-call
+// feature probe. The batch function uses as_chunks::<16>() +
+// as_chunks::<8>() for SIMD widths.
 
 // ============================================================================
 // Preferred SIMD lane widths — compile-time constants for array_windows

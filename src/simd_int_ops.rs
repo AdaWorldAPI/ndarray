@@ -309,13 +309,13 @@ pub fn gemm_u8_i8(a: &[u8], b: &[i8], c: &mut [i32], m: usize, n: usize, k: usiz
     #[allow(clippy::needless_return)]
     #[cfg(target_arch = "x86_64")]
     {
-        if std::is_x86_feature_detected!("avx512vnni") {
+        if crate::simd_caps::simd_caps().avx512vnni {
             // SAFETY: avx512vnni detected ⇒ AVX-512F + VNNI + BW present, the
             // kernel's `#[target_feature(enable)]` set.
             unsafe { crate::hpc::vnni_gemm::int8_gemm_vnni_avx512(a, b, c, m, n, k) };
             return;
         }
-        if std::is_x86_feature_detected!("avxvnni") {
+        if crate::simd_caps::simd_caps().avxvnni {
             // SAFETY: avxvnni detected ⇒ AVX + AVX2 + AVX-VNNI present.
             unsafe { crate::hpc::vnni_gemm::int8_gemm_avxvnni_ymm(a, b, c, m, n, k) };
             return;

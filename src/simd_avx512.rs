@@ -5345,7 +5345,7 @@ pub fn bf16_to_f32_batch(input: &[u16], output: &mut [f32]) {
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        if is_x86_feature_detected!("avx512bf16") && is_x86_feature_detected!("avx512vl") {
+        if crate::simd_caps::simd_caps().avx512bf16 && crate::simd_caps::simd_caps().avx512vl {
             // SAFETY: feature detection confirmed avx512bf16 + avx512vl
             unsafe {
                 convert_bf16_to_f32_avx512bf16(input, output);
@@ -5361,8 +5361,8 @@ pub fn bf16_to_f32_batch(input: &[u16], output: &mut [f32]) {
         // by 16, _mm512_castsi512_ps reinterprets the i32 bit pattern as
         // f32. Three AVX-512F instructions per 16-lane chunk vs 16
         // scalar shifts in the fallback below.
-        if is_x86_feature_detected!("avx512f") {
-            // SAFETY: feature detection confirmed avx512f.
+        if cfg!(target_feature = "avx512f") {
+            // SAFETY: the build targets AVX-512F (compile-time dispatch).
             unsafe {
                 convert_bf16_to_f32_avx512f(input, output);
             }
@@ -5412,7 +5412,7 @@ pub fn f32_to_bf16_batch(input: &[f32], output: &mut [u16]) {
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
-        if is_x86_feature_detected!("avx512bf16") && is_x86_feature_detected!("avx512vl") {
+        if crate::simd_caps::simd_caps().avx512bf16 && crate::simd_caps::simd_caps().avx512vl {
             unsafe {
                 convert_f32_to_bf16_avx512bf16(input, output);
             }
@@ -5588,12 +5588,10 @@ pub fn f32_to_bf16_batch_rne(input: &[f32], output: &mut [u16]) {
 
     #[cfg(target_arch = "x86_64")]
     {
-        // AVX-512-F is guaranteed at compile time by `target-cpu=x86-64-v4`
-        // (see `.cargo/config.toml`).  Still do a runtime check so this
-        // function remains safe if the crate is ever rebuilt for a lower
-        // target.
-        if is_x86_feature_detected!("avx512f") {
-            // SAFETY: runtime feature detection confirmed avx512f.
+        // Compile-time dispatch: the AVX-512F kernel exists only in builds
+        // that target AVX-512F; any lower target takes the scalar loop.
+        if cfg!(target_feature = "avx512f") {
+            // SAFETY: the build targets AVX-512F.
             unsafe {
                 convert_f32_to_bf16_avx512f_rne(input, output);
             }
@@ -5708,7 +5706,7 @@ mod bf16_tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn batch_bf16_to_f32_avx512f_matches_scalar() {
-        if !is_x86_feature_detected!("avx512f") {
+        if !crate::simd_caps::simd_caps().avx512f {
             eprintln!("avx512f not detected on this host; skipping");
             return;
         }
@@ -5845,7 +5843,7 @@ mod bf16_tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn f32_to_bf16_rne_byte_equality() {
-        if !is_x86_feature_detected!("avx512f") {
+        if !crate::simd_caps::simd_caps().avx512f {
             eprintln!("skipping: avx512f not available");
             return;
         }
@@ -5874,7 +5872,7 @@ mod bf16_tests {
         }
 
         // Reference: hardware `_mm512_cvtneps_pbh` if available.
-        if is_x86_feature_detected!("avx512bf16") && is_x86_feature_detected!("avx512vl") {
+        if crate::simd_caps::simd_caps().avx512bf16 && crate::simd_caps::simd_caps().avx512vl {
             let mut hw_out: Vec<u16> = vec![0; corpus.len()];
             unsafe {
                 // SAFETY: feature detection confirmed avx512bf16 + avx512vl.
@@ -5970,7 +5968,7 @@ mod bf16_tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn f32_to_bf16_rne_ties_to_even() {
-        if !is_x86_feature_detected!("avx512f") {
+        if !crate::simd_caps::simd_caps().avx512f {
             eprintln!("skipping: avx512f not available");
             return;
         }
@@ -6025,7 +6023,7 @@ mod bf16_tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn f32_to_bf16_batch_rne_end_to_end() {
-        if !is_x86_feature_detected!("avx512f") {
+        if !crate::simd_caps::simd_caps().avx512f {
             eprintln!("skipping: avx512f not available");
             return;
         }
@@ -6250,7 +6248,7 @@ pub fn f16_to_f32_batch_ieee754(input: &[u16], output: &mut [f32]) {
     #[cfg(target_arch = "x86_64")]
     {
         // Tier 1: AVX-512F (16 lanes per instruction)
-        if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("f16c") {
+        if crate::simd_caps::simd_caps().avx512f && crate::simd_caps::simd_caps().f16c {
             let chunks16 = n / 16;
             for c in 0..chunks16 {
                 unsafe {
@@ -6267,7 +6265,7 @@ pub fn f16_to_f32_batch_ieee754(input: &[u16], output: &mut [f32]) {
             return;
         }
         // Tier 2: F16C (8 lanes per instruction, Haswell+)
-        if is_x86_feature_detected!("f16c") {
+        if crate::simd_caps::simd_caps().f16c {
             let chunks8 = n / 8;
             for c in 0..chunks8 {
                 unsafe {
@@ -6300,7 +6298,7 @@ pub fn f32_to_f16_batch_ieee754_rne(input: &[f32], output: &mut [u16]) {
     #[cfg(target_arch = "x86_64")]
     {
         // Tier 1: AVX-512F (16 lanes, RNE via imm8=0)
-        if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("f16c") {
+        if crate::simd_caps::simd_caps().avx512f && crate::simd_caps::simd_caps().f16c {
             let chunks16 = n / 16;
             for c in 0..chunks16 {
                 unsafe {
@@ -6317,7 +6315,7 @@ pub fn f32_to_f16_batch_ieee754_rne(input: &[f32], output: &mut [u16]) {
             return;
         }
         // Tier 2: F16C (8 lanes, RNE)
-        if is_x86_feature_detected!("f16c") {
+        if crate::simd_caps::simd_caps().f16c {
             let chunks8 = n / 8;
             for c in 0..chunks8 {
                 unsafe {
