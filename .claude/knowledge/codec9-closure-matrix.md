@@ -177,7 +177,7 @@ Existing Abakus column counters (`u9-abacus-probe.md`) cover bit-plane tallies, 
 - Standalone fork AdaWorldAPI/turbovec @ 4be433d (2026-10-29): features `bench-internals`, `mask-skip-counter`, `turbovec9-lab` (isolated 9-bit Lloyd-Max probe, `codebook.rs:72`). No `ndarray-simd` feature.
 - LG bridge `lance-graph/crates/lance-graph-turbovec` (lance-graph @ 4fe027f): `Cargo.toml:31` requests `features = ["ndarray-simd"]`; `src/lib.rs:116-117` calls `reconstruct_db_i8_transposed` / `search_polyfill_with_db`, which the fork no longer has. `cargo metadata --manifest-path crates/lance-graph-turbovec/Cargo.toml` fails: "turbovec does not have that feature". This confirms #1847's W5 "stale bridge" first-hand. The repair is a lance-graph compatibility PR (W5), not ndarray work, and blocks nothing here.
 - Relation to this work: the B scan (`u9_head_to_head`) is the horizontal ±255×±255 dot; `mul_pm` is the element-wise product. Neither says anything about recall. Retrieval recall and arithmetic exactness stay separate criteria (head-to-head § "What this means for TurboVec-U9": SM9 46.0 dB vs Lloyd-Max IDs 49.9 dB, probe-local).
-- Open fruit (blackboard U6): migrate the B scan's `bits_as_i8` store/load (`examples/u9_head_to_head/kernels.rs:228`; `u9_abacus/anchor.rs:38,103`) to `reinterpret_as_i8(ReinterpretBits)` and re-measure.
+- ~~Open fruit (blackboard U6): migrate the B scan's `bits_as_i8` stand-in to `reinterpret_as_i8(ReinterpretBits)`.~~ DONE 2026-12-05: the stand-in is deleted; both probes still pass their oracle asserts. L1 timing is unchanged within noise (B scan 3.45 → 3.19–3.56 ns/64 on AVX-512); the streamed rows vary 3–14 ns between passes of identical code and support no claim.
 
 ## Section 10: Second pass (2026-12-05): order law and the rest
 
@@ -229,7 +229,7 @@ Timing, ns per 64 lanes, same host and setup as Section 6, two passes each:
 1. ~~u16 → i32 widening word for the element-wise exact MAC~~ DONE 2026-12-05 (Section 12): no backend word was needed; three same-width reinterprets in `src/simd.rs` suffice.
 2. Vector `rem` (via `div_const_pm`'s quotient for a constant divisor) and a vector `div_pm` for variable divisors (a per-divisor magic is a per-position table read).
 3. `argmax`/`argmin` over a block.
-4. B-scan migration to `ReinterpretBits` (blackboard U6).
+4. ~~B-scan migration to `ReinterpretBits` (blackboard U6)~~ DONE 2026-12-05 (Section 9).
 5. Carry-density sweep and an equal-semantics SIMD signed baseline.
 6. `avg_pm` on AVX2.
 7. NEON/wasm timing on hardware (correctness only so far).
