@@ -98,8 +98,10 @@ fn main() {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if !std::arch::is_x86_feature_detected!("avx2") {
-            println!("mask_algebra_tail_probe: needs AVX2 at runtime; skipping");
+        // The descent arm calls AVX2 intrinsics directly, so the build must be
+        // compiled for AVX2 (compile-time dispatch, no runtime probe).
+        if !cfg!(target_feature = "avx2") {
+            println!("mask_algebra_tail_probe: needs an AVX2 build (e.g. .cargo/config-v3.toml); skipping");
             return;
         }
         imp::run();
@@ -335,17 +337,13 @@ mod imp {
     }
 
     pub fn run() {
-        // Two DIFFERENT facts, and conflating them is the trap this workspace
-        // keeps paying for. `is_x86_feature_detected!` asks the HOST CPU what
-        // it can do; `cfg!(target_feature)` reports what this BUILD was
-        // compiled for. Under `--config .cargo/config-v3.toml` on an AVX-512
-        // host the first says true and the second says false — so a probe that
-        // prints only the runtime bit lets a v3 measurement be read as v4.
-        let host_avx512 = std::arch::is_x86_feature_detected!("avx512f");
+        // `cfg!(target_feature)` reports what this BUILD was compiled for, which
+        // is the tier the timings belong to. The host CPU is not consulted: the
+        // backend is chosen at compile time, so a host bit would only let a v3
+        // measurement be read as v4.
         let built_avx512 = cfg!(target_feature = "avx512f");
         println!("mask_algebra_tail_probe: production `mask_and` vs a 4->2->1 tail descent");
-        println!("arch=x86_64  BUILT-FOR avx512f={built_avx512}  (host cpu avx512f={host_avx512})");
-        println!("the BUILT-FOR bit is the tier these timings belong to, not the host bit.");
+        println!("arch=x86_64  BUILT-FOR avx512f={built_avx512}");
         println!("P is the REAL `ndarray::simd::mask_and`; D shares its facade U64x8 body.\n");
 
         for n in 1..=16usize {

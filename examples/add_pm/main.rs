@@ -173,13 +173,12 @@ fn main() {
         eprintln!("release build only");
         return;
     }
-    #[cfg(target_arch = "x86_64")]
+    // The backend is chosen by `ndarray::simd`'s compile-time dispatch; report
+    // what it selected, never probe the CPU here.
     println!(
-        "# avx2={} avx512f={} avx512bw={} (runtime); built avx512bw={}",
-        std::arch::is_x86_feature_detected!("avx2"),
-        std::arch::is_x86_feature_detected!("avx512f"),
-        std::arch::is_x86_feature_detected!("avx512bw"),
-        cfg!(target_feature = "avx512bw")
+        "# simd dispatch: {} f32 lanes, {} u64 lanes",
+        ndarray::simd::PREFERRED_F32_LANES,
+        ndarray::simd::PREFERRED_U64_LANES
     );
     let n = 4096; // 4096 blocks = 256 KiB of magnitudes per operand: L2-resident
     let (a, b) = (blocks(n, 0x1234_5678), blocks(n, 0x8765_4321));

@@ -69,7 +69,8 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(4);
     assert!(threads.is_power_of_two() && threads <= 64, "threads must be a power of two <= 64");
-    let path = if is_x86_feature_detected!("avx512f") {
+    // The batch path is chosen at compile time; report the build's tier.
+    let path = if cfg!(target_feature = "avx512f") {
         "AVX-512F"
     } else {
         "scalar fallback"

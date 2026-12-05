@@ -171,13 +171,14 @@ fn time(f: impl Fn() -> u64) -> f64 {
 }
 
 fn main() {
+    // The backend is chosen by `ndarray::simd`'s compile-time dispatch; report
+    // what it selected, never probe the CPU here.
     println!(
-        "# avx2={} avx512f={} avx512bw={} (runtime); {} steps of 64 lanes",
-        std::arch::is_x86_feature_detected!("avx2"),
-        std::arch::is_x86_feature_detected!("avx512f"),
-        std::arch::is_x86_feature_detected!("avx512bw"),
-        STEPS
+        "# simd dispatch: {} f32 lanes, {} u64 lanes",
+        ndarray::simd::PREFERRED_F32_LANES,
+        ndarray::simd::PREFERRED_U64_LANES
     );
+    println!("# {STEPS} steps of 64 lanes");
     println!("target p    lane-carry rate  steps with a carry   sparse ns/64   dense ns/64   sparse/dense");
     for (k, p) in [0.0, 1.0 / 4096.0, 1.0 / 1024.0, 1.0 / 256.0, 1.0 / 64.0, 1.0 / 16.0, 0.25, 1.0]
         .into_iter()

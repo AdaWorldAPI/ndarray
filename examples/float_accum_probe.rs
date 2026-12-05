@@ -50,13 +50,14 @@ fn main() {
     } else {
         "x86_64"
     };
+    // The tier this build was compiled for (compile-time dispatch).
     #[cfg(target_arch = "x86_64")]
     let tier = format!(
         "avx512f={} fma={} avx2={} avx={}",
-        is_x86_feature_detected!("avx512f"),
-        is_x86_feature_detected!("fma"),
-        is_x86_feature_detected!("avx2"),
-        is_x86_feature_detected!("avx")
+        cfg!(target_feature = "avx512f"),
+        cfg!(target_feature = "fma"),
+        cfg!(target_feature = "avx2"),
+        cfg!(target_feature = "avx")
     );
     #[cfg(not(target_arch = "x86_64"))]
     let tier = String::from("neon");

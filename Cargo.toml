@@ -96,6 +96,11 @@ path = "examples/carry_density/main.rs"
 required-features = ["std"]
 
 [[example]]
+name = "codec_wide"
+path = "examples/codec_wide/main.rs"
+required-features = ["std"]
+
+[[example]]
 name = "pm_stats"
 path = "examples/pm_stats/main.rs"
 required-features = ["std"]

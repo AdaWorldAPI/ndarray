@@ -9,6 +9,13 @@ i64 cancellation, no sign mask. PmDivisor (cold reciprocal) measured no faster t
 divisor; the 2× is compile-time folding. tests/add_mul_pm.rs 12/12 on every arm (wasm: 3
 should_panic ignored); disables F1–F8 red (F5 needed a one-sided test).
 
+## 2026-12-05 — RESULT: EXO-537 Gate 0 + Gate 2 (Codec10/11 exact product)
+
+Branch `claude/codec-wide-probe`, probe `examples/codec_wide`, note `.claude/knowledge/codec-wide-gate0-gate2.md`.
+- Gate 0: the asymmetric ranges lose NEG closure and the never-touched code. The symmetric ranges keep the polarity laws (`lift_odd` / `lift_even` / `lift_xor`, additive, order), but not the width-dependent contracts: `PmProduct` holds an exact product in two bytes, and 511 × 511 needs 18 bits, so the product, sum and MAC carriers need wider forms. The choice is the operator's.
+- Gate 2: the split crosswise product is exact on every pair of magnitudes in 0..=511 (Codec10) and 0..=1023 (Codec11), i.e. the symmetric ranges; the asymmetric endpoints +512 / +1024 are not tested but 2.0–5.6× native `u16` on AVX-512 and 5.5–18× on AVX2 (arms interleaved per sample). REFUSED as the compute form; it stays open as a storage form if bandwidth-bound (80/88 B vs 136 B), unmeasured.
+- Disables W1–W5 are red.
+
 ## 2026-12-05 — RESULT: carry-density sweep (EXO-535 §11 item 5)
 
 Branch `claude/codec9-carry-density`, probe `examples/carry_density`.
