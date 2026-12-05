@@ -139,6 +139,24 @@ fn rem_lib(a: Pm, b: Pm) -> (Pm, u64) {
     (Pm { mag: lo, pos }, z)
 }
 
+fn div_prepared(a: Pm, _b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::abakus::pm::PmDivisor;
+    use ndarray::hpc::codec8::TiesEven;
+    use std::sync::OnceLock;
+    static D: OnceLock<PmDivisor<TiesEven>> = OnceLock::new();
+    let q = D.get_or_init(|| PmDivisor::new(7, false)).div(lib(a));
+    let (lo, _, pos, z) = q.into_byte_planes();
+    (Pm { mag: lo, pos }, z)
+}
+
+fn div_const_runtime(a: Pm, _b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::codec8::TiesEven;
+    // The divisor known only at run time: no constant folding of the magic.
+    let q = ndarray::hpc::abakus::pm::div_const_pm::<TiesEven>(lib(a), black_box(7), black_box(false));
+    let (lo, _, pos, z) = q.into_byte_planes();
+    (Pm { mag: lo, pos }, z)
+}
+
 fn main() {
     if cfg!(debug_assertions) {
         eprintln!("release build only");
@@ -163,6 +181,8 @@ fn main() {
         time("mul_decoded (decode -> i32 -> encode)", &a, &b, mul_decoded);
         time("div_pm (TiesEven, k = 1, per-position div_round)", &a, &b, div_lib);
         time("div_const_pm (TiesEven, d = -7, no division)", &a, &b, div_const_lib);
+        time("div_const_pm (d = -7 known only at run time)", &a, &b, div_const_runtime);
+        time("PmDivisor::div (prepared once, d = -7)", &a, &b, div_prepared);
         time("rem_pm (per-position u8 %)", &a, &b, rem_lib);
         time("cmp_pm", &a, &b, cmp_lib);
         time("max_pm", &a, &b, max_lib);

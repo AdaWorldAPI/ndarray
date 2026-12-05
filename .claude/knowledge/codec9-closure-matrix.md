@@ -57,7 +57,7 @@ Columns: op | status | realization (existing words) | never-touched | zero | ran
 | DIV (variable d) | BUILT (`div_pm`) | `lift_xor` over Codec8 `Rounding::div_round(M_a·k, M_b)`, k in 1..=257 | absorbs | d = +0 goes to a separate `by_zero` mask; refused lanes hold +0 bytes, never the never-touched code | exact 16-bit result per `lift_xor`; result at scale s_a/(s_b·k) | polarity ¬(P_a ⊕ P_b); per-lane u128 division in the reused contract (see Section 6) |
 | DIV (constant d) | BUILT (`div_const_pm::<R>`), equal to `div_pm::<R>(·,·,1)` for every d, sign and mode (tested) | `U16x32::mul_high` by `ceil(2^16/d)`; d = 1 is the identity | absorbs | — | exact floor for every n < 256 and 2 ≤ d ≤ 255 (exhaustive check, all 65 280 cases) | equals `div_pm::<Floor>(·,·,1)`; would be the vector realization for k = 1. NOT exact for 16-bit products (4 284 026 failures over n ≤ 65 025), so requantizing a product needs its own magic/shift |
 | REM | BUILT (`rem_pm`) | truncating: the remainder takes the dividend's polarity, as Rust `%` | — | — | — | — |
-| MUL_ADD element-wise `acc[i] += a[i]*b[i]` | GAP | products are exact u16 (`mul_pm` planes) but the facade has no u16 → i32/u32 widening word (`from_u16x32_lo/hi` does not exist; harvest of simd_avx512/avx2/scalar) | — | — | i32 holds 33 025 worst-case products (65 025 · k < 2^31) without any check | smallest missing primitive; lives in `src/simd_*.rs`, needs coordination before editing |
+| MUL_ADD element-wise `acc[i] += a[i]*b[i]` | BUILT (`PmMac`, `PmMacWide`; 2026-12-05, Section 12) | u8×u8 products widened to u32 by reading the same register as u16 then u32 lanes (no convert, no shuffle, no byte planes); polarity routed in U8 into unsigned positive/negative stripes | absorbs in the product, identity in the sum | touched zero → +0 | exact; `MAC_STEPS` = 66 051 steps per `PmMac` with no width check; `PmMacWide` flushes to i64 | scale witness at construction / merge |
 | MUL_ADD horizontal (weighted dot) | EXISTS | `I32x16::dot4_u8_i8_add_masked` twice (pos/neg plane) for \|w\| ≤ 127 or w = -128; "B scan" (low7/top split, 4 masked byte-dots) for full ±255 × ±255, `examples/u9_head_to_head/kernels.rs` | caller reads the plane; P=0,M=0 contributes 0 | — | 16 448 calls per i32 accumulator before wrap | measured in turbovec9-u9-head-to-head.md |
 | REDUCE (sum) | BUILT (`sum_pm`, exact i32 via `sum_bytes_u64` of the positive and negative parts) | masked byte-dot with weight 1, or positive/negative tallies | — | — | — | — |
 | LUT9 (odd f) | EXISTS | `simd::lut9` | preserved | nonzero → 0 becomes +0 | 0..255 | table[0] must be 0 |
@@ -226,7 +226,7 @@ Timing, ns per 64 lanes, same host and setup as Section 6, two passes each:
 
 ## Section 11: Open items
 
-1. u16 → i32 widening word for the element-wise exact MAC (`acc[i] += a[i]·b[i]`): the only operation without a facade realization. It lives in `src/simd_*.rs` (every backend), coordinated on EXO-50 before editing.
+1. ~~u16 → i32 widening word for the element-wise exact MAC~~ DONE 2026-12-05 (Section 12): no backend word was needed; three same-width reinterprets in `src/simd.rs` suffice.
 2. Vector `rem` (via `div_const_pm`'s quotient for a constant divisor) and a vector `div_pm` for variable divisors (a per-divisor magic is a per-position table read).
 3. `argmax`/`argmin` over a block.
 4. B-scan migration to `ReinterpretBits` (blackboard U6).
@@ -234,3 +234,55 @@ Timing, ns per 64 lanes, same host and setup as Section 6, two passes each:
 6. `avg_pm` on AVX2.
 7. NEON/wasm timing on hardware (correctness only so far).
 8. LG bridge W5 (lance-graph).
+
+## Section 12: ADD_MUL (2026-12-05, after #445)
+
+**Widening without byte planes.** `src/simd.rs` adds three same-width bit reinterprets in the `ReinterpretBits` pattern: one generic body each, so every backend gets them with no `src/simd_{arch}.rs` edit. They are `U8x64 → U16x32`, `U16x32 → U32x16` and `U32x16 → I32x16`.
+- Reading the magnitudes as `u16` lanes, the even bytes are `v.shl(8).shr(8)` and the odd bytes `v.shr(8)`. Both multiply in place with `mullo`, exact up to 65 025.
+- Reading each `u16` product register as `u32` lanes gives its low and high halves as `(x << 16) >> 16` and `x >> 16`.
+- The four results are four `U32x16` stripes holding lanes `4j + {0, 2, 1, 3}` on little-endian (`{3, 1, 2, 0}` on big-endian). The stripe-to-lane map is applied once, at `finish`.
+- No convert instruction, no shuffle, and no `PmProduct` byte planes are materialized.
+
+**Three folds, distinguished.**
+- Element-wise ADD_MUL (`acc[i] += a[i] · b[i]` over steps): `PmMac`, `PmMacWide`.
+- Vertical weighted fold (`Σ_k w_k · x_k`, a scalar weight per step): the same `PmMac`, with the weight block splatted.
+- Horizontal dot (`Σ_i a[i] · b[i]` within a fold): `PmMacSum::total`. For weights within ±127 (or -128), the existing `I32x16::dot4_u8_i8_add_masked` pair remains the faster path; for full ±255 × ±255 the "B scan" of `turbovec9-u9-head-to-head.md` applies.
+
+**Contract.**
+- Never touched absorbs in the product (xor law) and is the identity in the sum (additive law). A lane is touched when at least one of its products was, and a touched lane that sums to zero is `+0`.
+- Scale: every product accumulated must share `s_a · s_b`. `PmMac::new(scale)` records it; `add_mul_scaled` and `merge` check it; plain `add_mul` trusts the caller.
+- Bound: `MAC_STEPS = ⌊(2³² − 1) / 65 025⌋ = 66 051` steps per `PmMac`, proven, so there is no width test per step. `fold` checks the bound once per call. `PmMacWide` is for unbounded folds: one counter compare per step, and a cold flush into i64 every `MAC_STEPS`. Escalation is the unbounded alternative, never a cost on the bounded path.
+- Cancellation: positive and negative accumulate apart, and the signed value is formed in i64 at `finish`. So cancellation is exact after either side passes i32 (tested: 33 026 × 65 025 positive, then 33 025 negative), and in `PmMacWide` after either side passes u32.
+
+**Four strategies measured** (`examples/add_mul`, 4096 steps of 64 lanes, uniform magnitudes, best of 30, ns per step; every arm equals a scalar i64 oracle before it is timed):
+
+| strategy | AVX-512 | AVX2 | bound | note |
+|---|---|---|---|---|
+| A signed I32, sign as `(x ^ m) − m` | 6.2 – 6.4 | 16.0 – 21.5 | 33 025 steps | exact only while every partial sum fits i32 |
+| B `PmMac`, positive/negative u32 | 6.6 – 6.9 | 20.0 – 21.9 | 66 051 steps | the library form |
+| C u32 magnitude × polarity, running | 12.7 | 71.8 – 84.4 | 2³¹ magnitude | a compare/flip per step |
+| D Abakus positional byte-plane tallies | 10.7 | 27.7 – 29.5 | 257 steps per u16 tally | materializes `mul_pm` planes |
+| E scalar decode → i64 | 42.7 – 44.2 | 568 – 611 | — | baseline |
+
+A is 5 – 20 % faster than B. B has twice the bound, needs no sign mask, and forms its result in i64. C and D were exact but slower. 50 % never-touched lanes changed nothing material.
+
+**Cold-prepared reciprocal (`PmDivisor`).**
+- Measured: no faster than `div_const_pm` with a divisor known only at run time (24 – 29 ns vs 26 – 29 on AVX-512; 31 – 36 vs 32 on AVX2).
+- The setup is one integer division and a few splats per call. The ~2× gain (12 ns) comes from a divisor known at compile time, which folds into either form.
+- `PmDivisor` stays as the prepared form; its docs say it is not faster.
+
+**Evidence.**
+- `tests/add_mul_pm.rs`, 12 tests against i128 oracles:
+  - every codeword pair accumulated in every lane;
+  - the stripe-to-lane map;
+  - untouched vs zero;
+  - the exact `MAC_STEPS` boundary;
+  - refusal past the bound;
+  - cancellation past i32;
+  - one-sided and cancelling sums past u32 in `PmMacWide`;
+  - merge vs sequential;
+  - scale refusals;
+  - the prepared divisor vs `div_pm` over every codeword.
+- Green on AVX-512, AVX2, AVX, x86-64-v2 scalar, NEON, and wasm / wasm-scalar (the 3 `should_panic` tests are ignored there; wasm aborts on panic).
+- Disables F1–F8, each red: routing off, wrong stripe map, low half not isolated, never touched made present, no flush, scale unchecked, fold bound unchecked, reciprocal rounded down.
+- F5 was green at first: in the cancelling case both u32 stripes wrapped exactly once and cancelled modulo 2³². The one-sided test was added because of that.

@@ -1167,6 +1167,68 @@ impl I8x64 {
 }
 
 // ============================================================================
+// Named same-width bit reinterprets between unsigned lane widths
+// ============================================================================
+//
+// The same 512 bits read at another lane width, nothing converted. Lane `j`
+// of the wider view holds lanes `2j` and `2j + 1` of the narrower one, in the
+// target's byte order: on a little-endian target lane `2j` is the low half.
+// A caller that reads halves back with shifts (`v.shl(8).shr(8)`, `v.shr(8)`)
+// gets the even and odd narrow lanes as wide lanes: widening by position,
+// without a convert instruction and without moving a byte.
+
+impl U8x64 {
+    /// Reinterpret the 64 byte lanes as 32 `u16` lanes, bit for bit, in the
+    /// target's byte order. See [`ReinterpretBits`].
+    ///
+    /// ```
+    /// use ndarray::simd::{ReinterpretBits, U8x64};
+    /// let w = U8x64::splat(0x01).reinterpret_as_u16x32(ReinterpretBits);
+    /// assert_eq!(w.to_array(), [0x0101u16; 32]);
+    /// ```
+    #[inline(always)]
+    pub fn reinterpret_as_u16x32(self, _intent: ReinterpretBits) -> U16x32 {
+        // SAFETY: `[u8; 64]` and `[u16; 32]` have the same size, and every
+        // bit pattern is a valid value of both.
+        U16x32::from_array(unsafe { core::mem::transmute::<[u8; 64], [u16; 32]>(self.to_array()) })
+    }
+}
+
+impl U16x32 {
+    /// Reinterpret the 32 `u16` lanes as 16 `u32` lanes, bit for bit, in the
+    /// target's byte order. See [`ReinterpretBits`].
+    ///
+    /// ```
+    /// use ndarray::simd::{ReinterpretBits, U16x32};
+    /// let w = U16x32::splat(0x0001).reinterpret_as_u32x16(ReinterpretBits);
+    /// assert_eq!(w.to_array(), [0x0001_0001u32; 16]);
+    /// ```
+    #[inline(always)]
+    pub fn reinterpret_as_u32x16(self, _intent: ReinterpretBits) -> U32x16 {
+        // SAFETY: `[u16; 32]` and `[u32; 16]` have the same size, and every
+        // bit pattern is a valid value of both.
+        U32x16::from_array(unsafe { core::mem::transmute::<[u16; 32], [u32; 16]>(self.to_array()) })
+    }
+}
+
+impl U32x16 {
+    /// Reinterpret the 16 `u32` lanes as `i32`, bit for bit. See
+    /// [`ReinterpretBits`]; `0x8000_0000` becomes `i32::MIN`.
+    ///
+    /// ```
+    /// use ndarray::simd::{ReinterpretBits, U32x16};
+    /// let v = U32x16::splat(u32::MAX).reinterpret_as_i32x16(ReinterpretBits);
+    /// assert_eq!(v.to_array(), [-1i32; 16]);
+    /// ```
+    #[inline(always)]
+    pub fn reinterpret_as_i32x16(self, _intent: ReinterpretBits) -> I32x16 {
+        // SAFETY: `[u32; 16]` and `[i32; 16]` have the same size, and every
+        // bit pattern is a valid value of both.
+        I32x16::from_array(unsafe { core::mem::transmute::<[u32; 16], [i32; 16]>(self.to_array()) })
+    }
+}
+
+// ============================================================================
 // Tests
 // ============================================================================
 

@@ -13,7 +13,10 @@
 //!   points and `-0` is never produced.
 //! - [`sub_pm`]: `add_pm(a, neg_pm(b))`. There is no separate subtractor.
 //! - [`lift_odd`], [`lift_even`], [`lift_xor`]: the polarity laws that turn
-//!   any native U8 kernel into a `P × M` operation (see there).
+//!   any native U8 kernel into a `P × M` operation (see there). `lift_odd` is
+//!   sign-preserving: the result keeps the input's polarity. `lift_even` is
+//!   nonnegative-valued: every touched result is `+M`. `lift_xor` takes
+//!   `¬(P_a ⊕ P_b)` and absorbs never touched.
 //! - [`mul_pm`]: magnitudes multiply on the existing `u16` widening path,
 //!   polarities combine as `¬(P_a ⊕ P_b)`. Never touched absorbs (see there).
 //! - [`div_pm`]: Codec8's u8 division contract (`Rounding::div_round`) on the
@@ -24,7 +27,10 @@
 //! - Unary: [`abs_pm`], [`relu_pm`], [`square_pm`], [`shr_pm`].
 //! - [`avg_pm`], [`rem_pm`], [`sum_pm`].
 //! - Rounding modes are Codec8's ([`Rounding`](crate::hpc::codec8::Rounding)):
-//!   on a magnitude, `Floor` is truncation toward zero; a zero result is `+0`.
+//!   on an unsigned magnitude `Floor` rounds down, which on the signed value
+//!   is truncation toward zero (`-7 / 2 = -3`, not `-4`); a zero result is `+0`.
+//! - [`PmMac`] / [`PmMacWide`]: element-wise multiply-accumulate, exact, with
+//!   never touched absorbing in the product and the identity in the sum.
 //!
 //! **The carry contract.** A lane whose exact result is outside ±255 is a
 //! carry lane. Its byte is saturated and is not the result. [`PmSum`] does
@@ -312,12 +318,23 @@ pub enum PmWide {
 /// product is above 255 are carry lanes; as in [`PmSum`], their byte in the
 /// [`Pm`] view is saturated and is not the result.
 #[must_use = "carry lanes hold no lane value; read them through `wide` or `into_byte_planes`"]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct PmProduct {
     lanes: Pm,
     carry: u64,
     lo: U8x64,
     hi: U8x64,
+}
+
+// Compared by bytes for the same reason as `Pm`: the `nightly-simd` `U8x64`
+// is not `PartialEq`.
+impl PartialEq for PmProduct {
+    fn eq(&self, other: &Self) -> bool {
+        self.lanes == other.lanes
+            && self.carry == other.carry
+            && self.lo.to_array() == other.lo.to_array()
+            && self.hi.to_array() == other.hi.to_array()
+    }
 }
 
 impl PmProduct {
@@ -863,41 +880,7 @@ pub fn rem_pm(a: Pm, b: Pm) -> PmQuotient {
 /// assert_eq!(div_const_pm::<TiesEven>(a, 2, true).lane(0), PmLane::Exact(-4), "-3.5 to even");
 /// ```
 pub fn div_const_pm<R: crate::hpc::codec8::Rounding>(a: Pm, d_mag: u8, d_positive: bool) -> PmQuotient {
-    use crate::simd::U16x32;
-    let zero = U8x64::splat(0);
-    let ta = touched(a);
-    let b = Pm {
-        mag: U8x64::splat(d_mag),
-        pos: if d_positive { u64::MAX } else { 0 },
-    };
-    if d_mag == 0 {
-        // `(0, positive)` is the valid `+0`; `(0, negative)` is the
-        // never-touched code, which absorbs as in `div_pm`.
-        return PmQuotient {
-            q: lift_xor(a, b, zero, zero),
-            by_zero: if d_positive { ta } else { 0 },
-        };
-    }
-    let mag = if d_mag == 1 {
-        a.mag
-    } else {
-        let magic = U16x32::splat(65_536u32.div_ceil(u32::from(d_mag)) as u16);
-        let q = U16x32::from_u8x64_lo(a.mag)
-            .mul_high(magic)
-            .pack_saturate_u8(U16x32::from_u8x64_hi(a.mag).mul_high(magic));
-        let d16 = U16x32::splat(u16::from(d_mag));
-        let qd = U16x32::from_u8x64_lo(q)
-            .mullo(d16)
-            .pack_saturate_u8(U16x32::from_u8x64_hi(q).mullo(d16));
-        let r = a.mag.saturating_sub(qd);
-        // `r` against `d - r` is `2r` against `d` without overflow, as in Codec8.
-        let d_minus_r = U8x64::splat(d_mag).saturating_sub(r);
-        round_up(mode::<R>(), q, r.cmpeq_mask(d_minus_r), r.cmpgt_mask(d_minus_r))
-    };
-    PmQuotient {
-        q: lift_xor(a, b, mag, zero),
-        by_zero: 0,
-    }
+    PmDivisor::<R>::new(d_mag, d_positive).div(a)
 }
 
 /// The signed sum of the touched lanes of `x`, exact; `None` when no lane is
@@ -920,6 +903,380 @@ pub fn sum_pm(x: Pm) -> Option<i32> {
     let pos = U8x64::mask_blend(x.pos, zero, x.mag).sum_bytes_u64();
     let neg = U8x64::mask_blend(!x.pos, zero, x.mag).sum_bytes_u64();
     Some(pos as i32 - neg as i32)
+}
+
+// ── Multiply-accumulate ───────────────────────────────────────────────────
+
+/// Products one stripe of a [`PmMac`] holds with no check:
+/// `⌊(2³² − 1) / 65 025⌋`. A fold of at most this many [`PmMac::add_mul`]
+/// steps cannot overflow, so it runs without a width test per step.
+pub const MAC_STEPS: u32 = 66_051;
+
+/// Byte position, within each group of four lanes, of the lane that stripe
+/// `k` holds. The stripes come from reading the same register as `u16` and
+/// then `u32` lanes, whose low half is the lower-addressed lane only on a
+/// little-endian target.
+const STRIPE_BYTE: [usize; 4] = if cfg!(target_endian = "little") {
+    [0, 2, 1, 3]
+} else {
+    [3, 1, 2, 0]
+};
+
+/// The four `u32` stripes of 64 `u8 × u8` products, without materializing
+/// byte planes: the magnitudes are read as `u16` lanes, the even and odd
+/// bytes multiply in place (`mullo`, exact up to 65 025), and each `u16`
+/// product is read as the low or high half of a `u32` lane.
+#[inline(always)]
+fn stripes(a: U8x64, b: U8x64) -> [crate::simd::U32x16; 4] {
+    use crate::simd::{ReinterpretBits, U32x16};
+    let (a, b) = (a.reinterpret_as_u16x32(ReinterpretBits), b.reinterpret_as_u16x32(ReinterpretBits));
+    let even = a.shl(8).shr(8).mullo(b.shl(8).shr(8));
+    let odd = a.shr(8).mullo(b.shr(8));
+    let (e, o) = (even.reinterpret_as_u32x16(ReinterpretBits), odd.reinterpret_as_u32x16(ReinterpretBits));
+    let s = U32x16::splat(16);
+    [(e << s) >> s, e >> s, (o << s) >> s, o >> s]
+}
+
+/// An element-wise multiply-accumulate over [`Pm`] blocks:
+/// `acc[i] += a[i] · b[i]`, exact, for up to [`MAC_STEPS`] steps.
+///
+/// The polarity is routed before the multiply, where the masks are native:
+/// the magnitude of `a` is split into the lanes whose product is positive
+/// and the lanes whose product is negative, and each half accumulates into
+/// unsigned `u32` stripes. The signed result is `positive − negative`,
+/// formed in `i64` only in [`PmMac::finish`], so cancellation is exact
+/// however large either side grew.
+///
+/// Absence: a product with a never-touched operand is never touched (the
+/// xor law), and contributes nothing: never touched is the identity of the
+/// accumulation (the additive law). A lane is touched in the result when at
+/// least one of its products was; a touched lane that sums to zero is `+0`.
+///
+/// Scale: every product accumulated must have the same scale
+/// `s_a · s_b`. [`PmMac::new`] records it; [`PmMac::add_mul_scaled`] and
+/// [`PmMac::merge`] check it. Plain [`PmMac::add_mul`] trusts the caller.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{PmMac, Pm};
+/// use ndarray::simd::U8x64;
+/// let a = Pm { mag: U8x64::splat(255), pos: u64::MAX }; // +255
+/// let b = Pm { mag: U8x64::splat(255), pos: 0 }; // -255
+/// let acc = PmMac::new(1.0).add_mul(a, b).add_mul(a, a); // -65 025 + 65 025
+/// let sum = acc.finish();
+/// assert_eq!(sum.lane(0), Some(0), "a touched zero is +0, not absent");
+/// assert_eq!(PmMac::new(1.0).finish().lane(0), None, "nothing accumulated");
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct PmMac {
+    pos: [crate::simd::U32x16; 4],
+    neg: [crate::simd::U32x16; 4],
+    touched: u64,
+    steps: u32,
+    scale: f32,
+}
+
+impl PmMac {
+    /// An empty accumulator for products at scale `scale` (`s_a · s_b`).
+    ///
+    /// # Panics
+    /// When `scale` is not positive and finite.
+    pub fn new(scale: f32) -> Self {
+        assert!(scale.is_finite() && scale > 0.0, "PmMac: scale {scale} is not positive and finite");
+        let z = crate::simd::U32x16::splat(0);
+        PmMac {
+            pos: [z; 4],
+            neg: [z; 4],
+            touched: 0,
+            steps: 0,
+            scale,
+        }
+    }
+
+    /// The product scale this accumulator was built for.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Steps accumulated so far; at most [`MAC_STEPS`].
+    pub fn steps(&self) -> u32 {
+        self.steps
+    }
+
+    /// `acc[i] += a[i] · b[i]`. No width check: the caller keeps the fold
+    /// within [`MAC_STEPS`] (checked in debug builds).
+    #[inline(always)]
+    pub fn add_mul(mut self, a: Pm, b: Pm) -> Self {
+        debug_assert!(self.steps < MAC_STEPS, "PmMac: more than MAC_STEPS steps");
+        let zero = U8x64::splat(0);
+        let both = touched(a) & touched(b);
+        let negative = both & (a.pos ^ b.pos);
+        let (pa, na) = (U8x64::mask_blend(both & !negative, zero, a.mag), U8x64::mask_blend(negative, zero, a.mag));
+        let (p, n) = (stripes(pa, b.mag), stripes(na, b.mag));
+        for k in 0..4 {
+            self.pos[k] = self.pos[k] + p[k];
+            self.neg[k] = self.neg[k] + n[k];
+        }
+        self.touched |= both;
+        self.steps += 1;
+        self
+    }
+
+    /// [`PmMac::add_mul`] after checking that the operands' scales give this
+    /// accumulator's product scale.
+    ///
+    /// # Panics
+    /// When `s_a · s_b` differs from [`PmMac::scale`].
+    #[inline(always)]
+    pub fn add_mul_scaled(self, a: Pm, s_a: f32, b: Pm, s_b: f32) -> Self {
+        assert_eq!(
+            (s_a * s_b).to_bits(),
+            self.scale.to_bits(),
+            "PmMac: product scale {} differs from {}",
+            s_a * s_b,
+            self.scale
+        );
+        self.add_mul(a, b)
+    }
+
+    /// Folds `a[k] · b[k]` for every `k` into the accumulator. The bound is
+    /// checked once for the whole fold, never per step.
+    ///
+    /// # Panics
+    /// When the slices differ in length, or the fold would pass [`MAC_STEPS`].
+    pub fn fold(self, a: &[Pm], b: &[Pm]) -> Self {
+        assert_eq!(a.len(), b.len(), "PmMac::fold: {} and {} blocks", a.len(), b.len());
+        assert!(
+            a.len() as u64 + u64::from(self.steps) <= u64::from(MAC_STEPS),
+            "PmMac::fold: {} steps would pass MAC_STEPS; use PmMacWide",
+            a.len()
+        );
+        a.iter()
+            .zip(b)
+            .fold(self, |acc, (&x, &y)| acc.add_mul(x, y))
+    }
+
+    /// Merges two accumulators for the same product scale.
+    ///
+    /// # Panics
+    /// When the scales differ, or the merged steps would pass [`MAC_STEPS`].
+    pub fn merge(mut self, other: Self) -> Self {
+        assert_eq!(self.scale.to_bits(), other.scale.to_bits(), "PmMac::merge: scales differ");
+        assert!(self.steps + other.steps <= MAC_STEPS, "PmMac::merge: steps would pass MAC_STEPS");
+        for k in 0..4 {
+            self.pos[k] = self.pos[k] + other.pos[k];
+            self.neg[k] = self.neg[k] + other.neg[k];
+        }
+        self.touched |= other.touched;
+        self.steps += other.steps;
+        self
+    }
+
+    /// The exact signed sums, per lane.
+    pub fn finish(self) -> PmMacSum {
+        let mut values = [0i64; 64];
+        for k in 0..4 {
+            let (p, n) = (self.pos[k].to_array(), self.neg[k].to_array());
+            for j in 0..16 {
+                values[4 * j + STRIPE_BYTE[k]] = i64::from(p[j]) - i64::from(n[j]);
+            }
+        }
+        PmMacSum {
+            values,
+            touched: self.touched,
+            scale: self.scale,
+        }
+    }
+}
+
+/// The exact result of a [`PmMac`] or [`PmMacWide`] fold.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{PmMac, Pm};
+/// use ndarray::simd::U8x64;
+/// let x = Pm { mag: U8x64::splat(3), pos: u64::MAX >> 1 }; // 63 × +3, 1 × -3
+/// let sum = PmMac::new(0.5).add_mul(x, x).finish(); // 9 per lane
+/// assert_eq!(sum.total(), Some(64 * 9));
+/// assert_eq!(sum.scale(), 0.5);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PmMacSum {
+    values: [i64; 64],
+    touched: u64,
+    scale: f32,
+}
+
+impl PmMacSum {
+    /// Lane `i` (`i < 64`): `None` when no product in it was touched.
+    pub fn lane(&self, i: usize) -> Option<i64> {
+        assert!(i < 64, "lane {i} out of range");
+        (self.touched >> i & 1 == 1).then_some(self.values[i])
+    }
+
+    /// Lanes that received at least one touched product.
+    pub fn touched(&self) -> u64 {
+        self.touched
+    }
+
+    /// The horizontal sum over the touched lanes (a dot product over the
+    /// fold), `None` when no lane is touched.
+    pub fn total(&self) -> Option<i64> {
+        (self.touched != 0).then(|| self.values.iter().sum())
+    }
+
+    /// The product scale `s_a · s_b`: a lane's value is `lane · scale`.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+}
+
+/// [`PmMac`] for folds with no proven length: it flushes the `u32` stripes
+/// into `i64` lanes once every [`MAC_STEPS`] steps. The check is one counter
+/// compare per step and the flush is cold; a fold that is known to fit
+/// [`MAC_STEPS`] uses [`PmMac`] and pays neither.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{PmMacWide, Pm, MAC_STEPS};
+/// use ndarray::simd::U8x64;
+/// let x = Pm { mag: U8x64::splat(255), pos: u64::MAX };
+/// let mut acc = PmMacWide::new(1.0);
+/// for _ in 0..MAC_STEPS + 1 {
+///     acc = acc.add_mul(x, x);
+/// }
+/// let want = i64::from(MAC_STEPS + 1) * 65_025;
+/// assert_eq!(acc.finish().lane(0), Some(want), "past u32::MAX, still exact");
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct PmMacWide {
+    flushed: [i64; 64],
+    touched: u64,
+    cur: PmMac,
+}
+
+impl PmMacWide {
+    /// An empty accumulator for products at scale `scale`.
+    pub fn new(scale: f32) -> Self {
+        PmMacWide {
+            flushed: [0; 64],
+            touched: 0,
+            cur: PmMac::new(scale),
+        }
+    }
+
+    /// `acc[i] += a[i] · b[i]`, with no bound on the number of steps.
+    #[inline(always)]
+    pub fn add_mul(mut self, a: Pm, b: Pm) -> Self {
+        if self.cur.steps == MAC_STEPS {
+            self = self.flush();
+        }
+        self.cur = self.cur.add_mul(a, b);
+        self
+    }
+
+    #[cold]
+    fn flush(mut self) -> Self {
+        let s = self.cur.finish();
+        for (f, v) in self.flushed.iter_mut().zip(s.values) {
+            *f += v;
+        }
+        self.touched |= s.touched;
+        self.cur = PmMac::new(self.cur.scale);
+        self
+    }
+
+    /// The exact signed sums, per lane.
+    pub fn finish(self) -> PmMacSum {
+        let s = self.flush();
+        PmMacSum {
+            values: s.flushed,
+            touched: s.touched,
+            scale: s.cur.scale,
+        }
+    }
+}
+
+// ── A prepared constant divisor ───────────────────────────────────────────
+
+/// One constant divisor, prepared once: the reciprocal multiplier
+/// `⌈2¹⁶ / d⌉` and the splatted divisor are computed at construction (cold),
+/// so [`PmDivisor::div`] is multiplies and compares only. Same contract as
+/// [`div_const_pm`], which prepares and divides in one call.
+///
+/// Measured (`examples/add_pm`): preparing once is no faster than
+/// [`div_const_pm`] with a divisor known only at run time (the setup is one
+/// integer division and a few splats per call). What is faster, about 2×, is
+/// a divisor known at compile time, which the compiler folds into either form.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{PmDivisor, Pm, PmLane};
+/// use ndarray::hpc::codec8::TiesEven;
+/// use ndarray::simd::U8x64;
+/// let by_minus_seven = PmDivisor::<TiesEven>::new(7, false);
+/// let a = Pm { mag: U8x64::splat(25), pos: u64::MAX }; // +25 / -7 = -3.57
+/// assert_eq!(by_minus_seven.div(a).lane(0), PmLane::Exact(-4));
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct PmDivisor<R> {
+    d_mag: u8,
+    d_positive: bool,
+    magic: crate::simd::U16x32,
+    d16: crate::simd::U16x32,
+    d8: U8x64,
+    rounding: core::marker::PhantomData<R>,
+}
+
+impl<R: crate::hpc::codec8::Rounding> PmDivisor<R> {
+    /// Prepares division by `±d_mag` (`d_positive` is the polarity bit).
+    /// `(0, true)` is `+0`; `(0, false)` is the never-touched code.
+    pub fn new(d_mag: u8, d_positive: bool) -> Self {
+        use crate::simd::U16x32;
+        let magic = if d_mag >= 2 {
+            65_536u32.div_ceil(u32::from(d_mag)) as u16
+        } else {
+            0
+        };
+        PmDivisor {
+            d_mag,
+            d_positive,
+            magic: U16x32::splat(magic),
+            d16: U16x32::splat(u16::from(d_mag)),
+            d8: U8x64::splat(d_mag),
+            rounding: core::marker::PhantomData,
+        }
+    }
+
+    /// `a ⊘ d` lane-wise, rounded by `R`.
+    #[inline(always)]
+    pub fn div(&self, a: Pm) -> PmQuotient {
+        use crate::simd::U16x32;
+        let zero = U8x64::splat(0);
+        let b = Pm {
+            mag: self.d8,
+            pos: if self.d_positive { u64::MAX } else { 0 },
+        };
+        if self.d_mag == 0 {
+            return PmQuotient {
+                q: lift_xor(a, b, zero, zero),
+                by_zero: if self.d_positive { touched(a) } else { 0 },
+            };
+        }
+        let mag = if self.d_mag == 1 {
+            a.mag
+        } else {
+            let q = U16x32::from_u8x64_lo(a.mag)
+                .mul_high(self.magic)
+                .pack_saturate_u8(U16x32::from_u8x64_hi(a.mag).mul_high(self.magic));
+            let qd = U16x32::from_u8x64_lo(q)
+                .mullo(self.d16)
+                .pack_saturate_u8(U16x32::from_u8x64_hi(q).mullo(self.d16));
+            let r = a.mag.saturating_sub(qd);
+            let d_minus_r = self.d8.saturating_sub(r);
+            round_up(mode::<R>(), q, r.cmpeq_mask(d_minus_r), r.cmpgt_mask(d_minus_r))
+        };
+        PmQuotient {
+            q: lift_xor(a, b, mag, zero),
+            by_zero: 0,
+        }
+    }
 }
 
 #[cfg(test)]

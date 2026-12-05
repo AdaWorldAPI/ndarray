@@ -86,6 +86,11 @@ path = "examples/add_pm/main.rs"
 required-features = ["std"]
 
 [[example]]
+name = "add_mul"
+path = "examples/add_mul/main.rs"
+required-features = ["std"]
+
+[[example]]
 name = "pm_stats"
 path = "examples/pm_stats/main.rs"
 required-features = ["std"]
