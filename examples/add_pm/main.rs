@@ -68,7 +68,8 @@ fn mul_mag_only(a: Pm, b: Pm) -> (Pm, u64) {
     let hi16 = U16x32::from_u8x64_hi(a.mag).mullo(U16x32::from_u8x64_hi(b.mag));
     let hi = lo16.shr(8).pack_saturate_u8(hi16.shr(8));
     let lo = lo16.shl(8).shr(8).pack_saturate_u8(hi16.shl(8).shr(8));
-    (Pm { mag: lo, pos: 0 }, hi.to_array()[0] as u64)
+    // The whole high plane must stay observable, or its split and pack can be dropped.
+    (Pm { mag: lo, pos: 0 }, black_box(hi).to_array()[0] as u64)
 }
 
 /// Decode to `Option<i32>`, multiply, re-encode (saturating at 255, carry

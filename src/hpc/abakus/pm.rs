@@ -238,6 +238,18 @@ pub fn lift_even(x: Pm, mag: U8x64) -> Pm {
 /// the [`Pm`] view and exact in the byte planes. [`mul_pm`] and [`div_pm`]
 /// are this law over the U16 multiply and the Codec8 division.
 ///
+/// ```
+/// use ndarray::hpc::abakus::pm::{lift_xor, Pm, PmWide};
+/// use ndarray::simd::U8x64;
+/// // A kernel with an exact 16-bit result per lane: here 2 * m_a * m_b,
+/// // which is 0 wherever either magnitude is 0 (the precondition).
+/// let a = Pm { mag: U8x64::splat(200), pos: 0 }; // -200
+/// let b = Pm { mag: U8x64::splat(1), pos: u64::MAX }; // +1
+/// let r = lift_xor(a, b, U8x64::splat(144), U8x64::splat(1)); // 400 = 256 + 144
+/// assert_eq!(r.wide(0), PmWide::Exact(-400));
+/// assert_eq!(r.carry(), u64::MAX);
+/// ```
+///
 /// Precondition: the kernel's result is 0 on every lane where either input
 /// is never touched. Every multiplicative kernel has it, because the
 /// never-touched code is a zero magnitude and `f(0, y) = f(x, 0) = 0`
@@ -262,16 +274,38 @@ pub fn lift_xor(a: Pm, b: Pm, lo: U8x64, hi: U8x64) -> PmProduct {
     }
 }
 
-/// One lane of a [`PmProduct`].
+/// One lane of a [`PmProduct`] or [`PmQuotient`], read exactly.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{mul_pm, Pm, PmWide};
+/// use ndarray::simd::U8x64;
+/// let x = Pm { mag: U8x64::splat(255), pos: 0 }; // -255
+/// assert_eq!(mul_pm(x, x).wide(0), PmWide::Exact(65_025));
+/// assert_eq!(mul_pm(x, Pm::untouched()).wide(0), PmWide::NeverTouched);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PmWide {
     /// At least one input was never touched.
     NeverTouched,
-    /// The exact product, in `-65_025..=65_025`.
+    /// The exact result, in `-65_535..=65_535`: a product is within
+    /// `±65_025`, a [`div_pm`] quotient with `k > 255` can reach `±65_535`.
     Exact(i32),
 }
 
 /// The result of [`mul_pm`]: 64 lanes, the carry mask, and the exact product.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{mul_pm, Pm, PmLane};
+/// use ndarray::simd::U8x64;
+/// let a = Pm { mag: U8x64::splat(20), pos: u64::MAX }; // +20
+/// let b = Pm { mag: U8x64::splat(30), pos: 0 }; // -30
+/// let p = mul_pm(a, b); // -600 does not fit a lane
+/// assert_eq!(p.carry(), u64::MAX);
+/// assert_eq!(p.lane(0), PmLane::Escaped);
+/// assert_eq!(p.exact(), None);
+/// let (lo, hi, pos) = p.into_byte_planes(); // 600 = 2 * 256 + 88, negative
+/// assert_eq!((hi.to_array()[0], lo.to_array()[0], pos & 1), (2, 88, 0));
+/// ```
 ///
 /// The product of two magnitudes is at most `255 * 255 = 65_025`, so it is
 /// always exact as two byte planes (`lo`, `hi`): no lane is lost. Lanes whose
@@ -387,6 +421,18 @@ pub fn mul_pm(a: Pm, b: Pm) -> PmProduct {
 /// The result of [`div_pm`]: the exact quotient as a [`PmProduct`] (16-bit
 /// magnitude in two byte planes, carry where it is above 255) and the lanes
 /// that divided a touched value by `+0`.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{div_pm, Pm, PmLane};
+/// use ndarray::hpc::codec8::Floor;
+/// use ndarray::simd::U8x64;
+/// let a = Pm { mag: U8x64::splat(9), pos: u64::MAX }; // +9
+/// let zero = Pm { mag: U8x64::splat(0), pos: u64::MAX }; // +0
+/// let q = div_pm::<Floor>(a, zero, 1);
+/// assert_eq!(q.by_zero(), u64::MAX, "a refusal, not an absent input");
+/// assert_eq!(q.wide(0), None);
+/// assert_eq!(q.lane(0), PmLane::Escaped);
+/// ```
 #[must_use = "lanes in `by_zero` hold no value"]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PmQuotient {
@@ -541,6 +587,14 @@ fn select(m: u64, a: Pm, b: Pm) -> Pm {
 // ── The order law ─────────────────────────────────────────────────────────
 
 /// The result of [`cmp_pm`]: one lane mask per relation.
+///
+/// ```
+/// use ndarray::hpc::abakus::pm::{cmp_pm, Pm};
+/// use ndarray::simd::U8x64;
+/// let a = Pm { mag: U8x64::splat(5), pos: 0 }; // -5
+/// let o = cmp_pm(a, Pm::untouched());
+/// assert_eq!((o.lt(), o.eq(), o.gt(), o.comparable()), (0, 0, 0, 0), "unordered");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PmOrder {
     lt: u64,

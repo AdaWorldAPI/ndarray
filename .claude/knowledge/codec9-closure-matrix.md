@@ -125,13 +125,14 @@ Disable runs, each red:
 | arm | AVX-512 (native) | AVX2 (config-v3) |
 |---|---|---|
 | mul_pm | 12.6 – 14.8 ns / 64 lanes | 12.0 – 17.2 |
-| mul magnitude work only | 3.2 – 3.4 | 12.2 – 14.7 |
+| mul magnitude work only (whole high plane kept observable) | 3.8 – 4.2 | 7.5 – 8.7 |
 | mul decode → i32 → encode (scalar) | 671 – 687 | 595 – 656 |
 | div_pm (TiesEven, k = 1, per-position u128 div_round) | 558 – 630 | 551 |
 | add_pm (reference) | 12.9 – 13.9 | 51.0 – 52.7 |
 
 Notes:
 
+- The magnitude-only arm first passed only one byte of the high plane through `black_box`, so part of its work could be dropped; the row above is re-measured with the whole plane kept (earlier: 3.2 – 3.4 / 12.2 – 14.7).
 - `div_pm` cost is the per-lane u128 division in the reused contract. The vector candidate for k = 1 is `mul_high` by a per-divisor magic plus a remainder test for ties. Not built, not measured.
 - Timing noise between passes is about 20%; best-of-50 per pass.
 - Carry density was not varied.
