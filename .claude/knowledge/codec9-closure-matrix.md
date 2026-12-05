@@ -227,7 +227,7 @@ Timing, ns per 64 lanes, same host and setup as Section 6, two passes each:
 ## Section 11: Open items
 
 1. ~~u16 → i32 widening word for the element-wise exact MAC~~ DONE 2026-12-05 (Section 12): no backend word was needed; three same-width reinterprets in `src/simd.rs` suffice.
-2. Vector `rem` (via `div_const_pm`'s quotient for a constant divisor) and a vector `div_pm` for variable divisors (a per-divisor magic is a per-position table read).
+2. ~~Vector `rem` and a vector `div_pm` for variable divisors~~ DONE 2026-12-05 (Section 13).
 3. `argmax`/`argmin` over a block.
 4. B-scan migration to `ReinterpretBits` (blackboard U6).
 5. Carry-density sweep and an equal-semantics SIMD signed baseline.
@@ -286,3 +286,34 @@ A is 5 – 20 % faster than B. B has twice the bound, needs no sign mask, and fo
 - Green on AVX-512, AVX2, AVX, x86-64-v2 scalar, NEON, and wasm / wasm-scalar (the 3 `should_panic` tests are ignored there; wasm aborts on panic).
 - Disables F1–F8, each red: routing off, wrong stripe map, low half not isolated, never touched made present, no flush, scale unchecked, fold bound unchecked, reciprocal rounded down.
 - F5 was green at first: in the cancelling case both u32 stripes wrapped exactly once and cancelled modulo 2³². The one-sided test was added because of that.
+
+## Section 13: Vector division for variable divisors (2026-12-05)
+
+`div_pm` and `rem_pm` were a per-lane scalar `u128` loop. Two exact vector paths replace it; the tests are unchanged (512² × three roundings × k ∈ {1, 255, 257}, all eight realizations green, nightly included).
+
+- **k = 1 and `rem_pm`: magic table, the simd_stride shape.** Each lane's `⌈2^16 / d⌉` is one read of a 256-entry byte table at the position the divisor already holds (`simd::lut_u8`, two tables for the low and high byte). Then it runs the same `mul_high`, remainder and rounding as `PmDivisor`, now one shared function (`magic_divrem`). `d = 1` is the dividend itself, and `d = 0` reads magic 0.
+- **k > 1: f32 floor quotient.** The numerator `a·k` is at most 65 535, so a u8 magic does not apply.
+  - `floor(n / d)` in f32 is exact: a non-integer quotient is at least 1/255 from the next integer, and half an ulp below 2^16 is 1/512.
+  - The remainder `n − q·d` (< 2^24) and the rounding stay in f32. The rounding uses floors of `(2r − d + 512) / 512`, both exact.
+  - On `U32x16` it uses only shift and add: AVX2 has no `Mul` there and NEON has no `Sub`.
+- **Backend change:** AVX2 `I32x16::cast_f32` is now two `vcvtdq2ps` instead of a scalar loop. Same result as `as f32` for every `i32`. `cast_i32` was left alone: `vcvttps` gives `i32::MIN` out of range where the scalar loop saturates, and changing that is a separate decision.
+- Disables, each red: rounding mode (×3), floor vs round, k ignored, rem from the quotient, d = 1 blend, magic high byte, magic floor vs ceil, rem zero-divisor mask, table-path rounding.
+
+Timing (ns per 64 lanes, best of 50, two passes; AVX-512 = default config on an avx512bw Xeon, AVX2 = `.cargo/config-v3.toml`):
+
+| arm | AVX-512 | AVX2 |
+|---|---|---|
+| before: scalar `div_pm` | 558–630 | 551–569 |
+| `div_pm` k = 1, magic table | 74–81 | 71.5 |
+| `div_pm` k = 257, f32 | 53 | 195 |
+| before: scalar `rem_pm` | ~164 | 130–157 |
+| `rem_pm`, magic table | 112 | 57.5 |
+| `rem_pm` via the f32 path (measured, not kept) | 38–41 | 168 |
+| `div_const_pm` (unchanged) | 12 | 19–21 |
+
+Neither path wins on both tiers. The f32 path is faster on AVX-512; the table is about 3× faster on AVX2, where the float casts still go through arrays. The table path is kept for k = 1 and `rem_pm` because it is the only one faster than the old code on both tiers.
+
+Open:
+- `lut_u8` reads two byte tables, so 128 reads per 64 lanes. A u16 table read would halve that.
+- AVX2 `F32x16::cast_i32` is still a scalar loop. Its out-of-range semantics need a decision first.
+- NEON and wasm timings are not measured (correctness only).
