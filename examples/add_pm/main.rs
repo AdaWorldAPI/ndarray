@@ -102,7 +102,18 @@ fn div_lib(a: Pm, b: Pm) -> (Pm, u64) {
     use ndarray::hpc::abakus::pm as lib;
     use ndarray::hpc::codec8::TiesEven;
     let q = lib::div_pm::<TiesEven>(lib::Pm { mag: a.mag, pos: a.pos }, lib::Pm { mag: b.mag, pos: b.pos }, 1);
-    let (lo, _, pos, by_zero) = q.into_byte_planes();
+    let (lo, hi, pos, by_zero) = q.into_byte_planes();
+    black_box(hi); // keep the whole quotient observable
+    (Pm { mag: lo, pos }, by_zero)
+}
+
+/// `div_pm` (TiesEven, k = 257) from the library.
+fn div_lib_k257(a: Pm, b: Pm) -> (Pm, u64) {
+    use ndarray::hpc::abakus::pm as lib;
+    use ndarray::hpc::codec8::TiesEven;
+    let q = lib::div_pm::<TiesEven>(lib::Pm { mag: a.mag, pos: a.pos }, lib::Pm { mag: b.mag, pos: b.pos }, 257);
+    let (lo, hi, pos, by_zero) = q.into_byte_planes();
+    black_box(hi); // keep the whole quotient observable
     (Pm { mag: lo, pos }, by_zero)
 }
 
@@ -179,11 +190,12 @@ fn main() {
         time("mul_pm (in place, library)", &a, &b, mul_lib);
         time("mul magnitudes only (no polarity glue)", &a, &b, mul_mag_only);
         time("mul_decoded (decode -> i32 -> encode)", &a, &b, mul_decoded);
-        time("div_pm (TiesEven, k = 1, per-position div_round)", &a, &b, div_lib);
+        time("div_pm (TiesEven, k = 1, per-position magic table)", &a, &b, div_lib);
+        time("div_pm (TiesEven, k = 257, f32 floor quotient)", &a, &b, div_lib_k257);
         time("div_const_pm (TiesEven, d = -7, no division)", &a, &b, div_const_lib);
         time("div_const_pm (d = -7 known only at run time)", &a, &b, div_const_runtime);
         time("PmDivisor::div (prepared once, d = -7)", &a, &b, div_prepared);
-        time("rem_pm (per-position u8 %)", &a, &b, rem_lib);
+        time("rem_pm (per-position magic table)", &a, &b, rem_lib);
         time("cmp_pm", &a, &b, cmp_lib);
         time("max_pm", &a, &b, max_lib);
         time("avg_pm (TiesEven)", &a, &b, avg_lib);
