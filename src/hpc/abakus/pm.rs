@@ -12,6 +12,8 @@
 //!   `P_¬b = P_b ⊕ (M_b ≠ 0)`, so the never-touched code and `+0` are fixed
 //!   points and `-0` is never produced.
 //! - [`sub_pm`]: `add_pm(a, neg_pm(b))`. There is no separate subtractor.
+//! - [`mul_pm`]: magnitudes multiply on the existing `u16` widening path,
+//!   polarities combine as `¬(P_a ⊕ P_b)`. Never touched absorbs (see there).
 //!
 //! **The carry contract.** A lane whose exact result is outside ±255 is a
 //! carry lane. Its byte is saturated and is not the result. [`PmSum`] does
@@ -159,6 +161,120 @@ pub fn neg_pm(b: Pm) -> Pm {
 #[inline(always)]
 pub fn sub_pm(a: Pm, b: Pm) -> PmSum {
     add_pm(a, neg_pm(b))
+}
+
+/// One lane of a [`PmProduct`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmWide {
+    /// At least one input was never touched.
+    NeverTouched,
+    /// The exact product, in `-65_025..=65_025`.
+    Exact(i32),
+}
+
+/// The result of [`mul_pm`]: 64 lanes, the carry mask, and the exact product.
+///
+/// The product of two magnitudes is at most `255 * 255 = 65_025`, so it is
+/// always exact as two byte planes (`lo`, `hi`): no lane is lost. Lanes whose
+/// product is above 255 are carry lanes; as in [`PmSum`], their byte in the
+/// [`Pm`] view is saturated and is not the result.
+#[must_use = "carry lanes hold no lane value; read them through `wide` or `into_byte_planes`"]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PmProduct {
+    lanes: Pm,
+    carry: u64,
+    lo: U8x64,
+    hi: U8x64,
+}
+
+impl PmProduct {
+    /// Lanes whose exact product is outside ±255.
+    pub fn carry(&self) -> u64 {
+        self.carry
+    }
+
+    /// Lane `i` (`i < 64`) as a lane value; a carry lane is [`PmLane::Escaped`].
+    pub fn lane(&self, i: usize) -> PmLane {
+        assert!(i < 64, "lane {i} out of range");
+        if self.carry >> i & 1 == 1 {
+            return PmLane::Escaped;
+        }
+        let m = i16::from(self.lanes.mag.to_array()[i]);
+        match (self.lanes.pos >> i & 1 == 1, m) {
+            (false, 0) => PmLane::NeverTouched,
+            (false, m) => PmLane::Exact(-m),
+            (true, m) => PmLane::Exact(m),
+        }
+    }
+
+    /// Lane `i` (`i < 64`) as the exact product, carry lanes included.
+    pub fn wide(&self, i: usize) -> PmWide {
+        assert!(i < 64, "lane {i} out of range");
+        let m = i32::from(self.hi.to_array()[i]) << 8 | i32::from(self.lo.to_array()[i]);
+        match (self.lanes.pos >> i & 1 == 1, m) {
+            (false, 0) => PmWide::NeverTouched,
+            (false, m) => PmWide::Exact(-m),
+            (true, m) => PmWide::Exact(m),
+        }
+    }
+
+    /// The lanes as a [`Pm`], when no lane carried.
+    pub fn exact(&self) -> Option<Pm> {
+        (self.carry == 0).then_some(self.lanes)
+    }
+
+    /// The exact product as byte planes: magnitude `hi * 256 + lo` and the
+    /// polarity word, which follows the DR512 law at 16-bit width (`P=0` with
+    /// a zero magnitude is never touched). `hi` is non-zero exactly on the
+    /// carry lanes.
+    pub fn into_byte_planes(self) -> (U8x64, U8x64, u64) {
+        (self.lo, self.hi, self.lanes.pos)
+    }
+
+    /// The raw lanes and the carry mask. On a carry lane the byte is
+    /// saturated at 255: it is not the result.
+    pub fn into_saturated_parts(self) -> (Pm, u64) {
+        (self.lanes, self.carry)
+    }
+}
+
+/// `a ⊗ b` lane-wise: the magnitudes multiply, the polarities combine as
+/// `¬(P_a ⊕ P_b)`.
+///
+/// **Never touched absorbs here**, unlike [`add_pm`], where it is the
+/// identity: a lane where either input was never touched is never touched.
+/// The never-touched code is a zero magnitude, so its product is already
+/// zero; only the polarity needs the presence of both inputs. With absorption,
+/// `add_pm` over `mul_pm` sums the products of the lanes where both sides hold
+/// a value, and a lane missing on one side contributes nothing.
+///
+/// A touched zero product is `+0`, so `+0 ⊗ -5` is `+0`, never the
+/// never-touched code.
+///
+/// The magnitudes are widened to `u16` and multiplied there; `255 * 255`
+/// fits, so the product is exact on every lane. See [`PmProduct`] for the
+/// carry lanes.
+#[inline(always)]
+pub fn mul_pm(a: Pm, b: Pm) -> PmProduct {
+    use crate::simd::U16x32;
+    let zero = U8x64::splat(0);
+    let both = touched(a) & touched(b);
+    let p_lo = U16x32::from_u8x64_lo(a.mag).mullo(U16x32::from_u8x64_lo(b.mag));
+    let p_hi = U16x32::from_u8x64_hi(a.mag).mullo(U16x32::from_u8x64_hi(b.mag));
+    // Bytes 0..32 of each plane come from `p_lo`, bytes 32..64 from `p_hi`.
+    // Each 16-bit lane is below 256 after the shifts, so nothing saturates.
+    let hi = p_lo.shr(8).pack_saturate_u8(p_hi.shr(8));
+    let lo = p_lo.shl(8).shr(8).pack_saturate_u8(p_hi.shl(8).shr(8));
+    let carry = !hi.cmpeq_mask(zero);
+    let mag = U8x64::mask_blend(carry, lo, U8x64::splat(255));
+    // A zero product of touched inputs is +0.
+    let pos = both & (!(a.pos ^ b.pos) | mag.cmpeq_mask(zero));
+    PmProduct {
+        lanes: Pm { mag, pos },
+        carry,
+        lo,
+        hi,
+    }
 }
 
 #[cfg(test)]
