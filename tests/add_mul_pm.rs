@@ -196,3 +196,17 @@ fn a_prepared_divisor_equals_div_pm_on_every_codeword() {
         }
     }
 }
+
+#[test]
+fn wide_accumulation_holds_a_one_sided_sum_past_u32() {
+    // Without the flush the u32 stripe would wrap and nothing would cancel it.
+    let p = splat(0x1ff);
+    let k = MAC_STEPS as usize + 1;
+    let mut acc = PmMacWide::new(1.0);
+    for _ in 0..k {
+        acc = acc.add_mul(p, p);
+    }
+    let want = k as i64 * 65_025;
+    assert!(want > i64::from(u32::MAX));
+    assert_eq!(acc.finish().lane(0), Some(want));
+}
