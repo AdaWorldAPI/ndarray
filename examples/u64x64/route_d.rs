@@ -155,9 +155,7 @@ fn o1_loop<const R: usize, const K: usize>(a: &[u64; K], b: &[u64; K], live: u64
             acc[r] += ((x >> r) & 1) as u8;
         }
     }
-    for r in 0..R {
-        out.row_cnt[r] = acc[r];
-    }
+    out.row_cnt[..R].copy_from_slice(&acc[..R]);
     out.total = total as u16;
 }
 
