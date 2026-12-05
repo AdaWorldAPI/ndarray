@@ -9,6 +9,13 @@ i64 cancellation, no sign mask. PmDivisor (cold reciprocal) measured no faster t
 divisor; the 2× is compile-time folding. tests/add_mul_pm.rs 12/12 on every arm (wasm: 3
 should_panic ignored); disables F1–F8 red (F5 needed a one-sided test).
 
+## 2026-12-05 — RESULT: EXO-537 Gate 0 + Gate 2 (Codec10/11 exact product)
+
+Branch `claude/codec-wide-probe`, probe `examples/codec_wide`, note `.claude/knowledge/codec-wide-gate0-gate2.md`.
+- Gate 0: the asymmetric ranges lose NEG closure and the never-touched code; symmetric keeps every `abakus::pm` law. The choice is the operator's.
+- Gate 2: the split crosswise product is exact (every pair, both widths) but 2.4–6.1× native `u16` on AVX-512 and 5–18× on AVX2. REFUSED as the compute form; it stays open as a storage form if bandwidth-bound (80/88 B vs 136 B), unmeasured.
+- Disables W1–W5 are red.
+
 ## 2026-12-05 — RESULT: D-CODEC9-CLOSURE-0 second pass, the order law and the rest of P × M
 
 `cmp_pm` (sign-magnitude order like IEEE: negatives reversed; never touched unordered), `min_pm`/
