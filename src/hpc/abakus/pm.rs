@@ -557,7 +557,7 @@ pub fn div_pm<R: crate::hpc::codec8::Rounding>(a: Pm, b: Pm, k: u16) -> PmQuotie
 /// for `TowardZero`, where the quotient is the floor). A zero divisor is read
 /// as 1; the caller masks those lanes.
 ///
-/// The floor quotient is an `f32` division truncated to an integer. It is
+/// The floor quotient is the floor of an `f32` division. It is
 /// exact here: the numerator is at most `255 · 257 = 65 535` and the divisor
 /// at most 255, both exact in `f32`; a non-integer quotient is at least
 /// `1 / 255` from the next integer, and half an ulp below `2^16` is
@@ -574,19 +574,19 @@ fn divrem(m: Mode, a: U8x64, d: U8x64, k: u16) -> ((U8x64, U8x64), U8x64) {
     let lane = |n: U32x16, d: U32x16| -> (U32x16, U32x16) {
         use crate::simd::F32x16;
         let (nf, df) = (n.reinterpret_as_i32x16(RB).cast_f32(), d.reinterpret_as_i32x16(RB).cast_f32());
-        let q = (nf / df).cast_i32().cast_f32();
+        let q = (nf / df).floor();
         // `q · d <= n <= 65 535` is exact in `f32`, so the remainder is too.
         let r = nf - q * df;
         // `2r - d` is in -255..=508. Shifted by 512 or 511 and scaled by
-        // 2^-9 (exact), its truncation is 1 when 2r >= d, resp. 2r > d.
+        // 2^-9 (exact), its floor is 1 when 2r >= d, resp. 2r > d.
         let x = r + r - df;
         let s9 = F32x16::splat(1.0 / 512.0);
-        let ge = ((x + F32x16::splat(512.0)) * s9).cast_i32().cast_f32();
-        let gt = ((x + F32x16::splat(511.0)) * s9).cast_i32().cast_f32();
+        let ge = ((x + F32x16::splat(512.0)) * s9).floor();
+        let gt = ((x + F32x16::splat(511.0)) * s9).floor();
         let up = match m {
             Mode::Away => ge,
             Mode::Even => {
-                let odd = q - F32x16::splat(2.0) * (q * F32x16::splat(0.5)).cast_i32().cast_f32();
+                let odd = q - F32x16::splat(2.0) * (q * F32x16::splat(0.5)).floor();
                 gt + (ge - gt) * odd
             }
             Mode::TowardZero => F32x16::splat(0.0),

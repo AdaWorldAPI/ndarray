@@ -3589,11 +3589,17 @@ impl I32x16 {
     }
     #[inline(always)]
     pub fn cast_f32(self) -> F32x16 {
-        let mut o = [0.0f32; 16];
-        for i in 0..16 {
-            o[i] = self.0[i] as f32;
+        // SAFETY: AVX2 is compiled in for this backend; the two unaligned
+        // 256-bit loads read lanes 0..8 and 8..16 of the 16-lane array.
+        // `vcvtdq2ps` rounds to nearest like `as f32`, so the result is the
+        // same as the scalar cast for every `i32`.
+        unsafe {
+            let p = self.0.as_ptr() as *const __m256i;
+            F32x16(
+                f32x8(_mm256_cvtepi32_ps(_mm256_loadu_si256(p))),
+                f32x8(_mm256_cvtepi32_ps(_mm256_loadu_si256(p.add(1)))),
+            )
         }
-        F32x16::from_array(o)
     }
     #[inline(always)]
     pub fn abs(self) -> Self {
