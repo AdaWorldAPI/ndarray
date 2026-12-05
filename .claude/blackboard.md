@@ -1,3 +1,25 @@
+## 2026-12-05 — RESULT: D-CODEC9-CLOSURE-0 (EXO-535), polarity laws + mul_pm + div_pm
+
+Branch `claude/codec9-closure-mul-pm`. Doc `.claude/knowledge/codec9-closure-matrix.md`.
+DECISION: P × M arithmetic is a native U8 kernel on the magnitudes plus one polarity law
+(`abakus::pm`): additive (`add_pm`, existing), odd (`lift_odd` = LUT9's presence rule for any
+kernel), even (`lift_even`), xor (`lift_xor`; never touched absorbs, zero → +0, >255 carry with the
+exact 16-bit result in two byte planes). `mul_pm` = xor over U16 widen+mullo; `div_pm<R>` = xor over
+Codec8's `Rounding::div_round` (k = 1..=257 numerator scale; by-zero mask; Floor on a magnitude is
+truncation toward zero). No new SIMD primitive. tests/mul_pm.rs 8/8 on v4, v3, avx, v2, aarch64-qemu;
+disables D1–D8 red. mul_pm 12.6–14.8 ns/64 (v4), 12.0–17.2 (v3); div_pm 551–630 (per-lane u128 div).
+REFUSED: P×M weight form for the NNUE affine layers (EXO-536 data: all i8 weights in ±127, activations
+0..127, u8×i8 already exact); P×M for the HalfKA FT (|w| to 1294); a `Pm32` on `U8x32` (x86-only);
+byte-move ops as arithmetic. Verified: lance-graph-turbovec bridge does not resolve against
+turbovec@4be433d (`ndarray-simd` feature gone) — #1847 W5, lance-graph's.
+Loose ends: order law (cmp/min/max/clamp); u16→i32 widening word for element-wise MAC; vector div for
+k = 1 (mul_high + remainder); avg_pm; B-scan → ReinterpretBits (U6); carry-density sweep.
+Agent runs: Haiku substrate-mapper ×2 (SIMD type surface, u9/u64x64 examples): 4 items re-read
+(`from_u8x64_lo/hi`, `pack_saturate_u8`, `mullo` lines; `lut9` simd_stride.rs:87), 0 wrong.
+Haiku harvest-scout ×2 (add_mul/dot/div; turbovec in LG+ndarray): 3 items re-read (simd_runtime
+add_mul f32/f64 only; bridge Cargo.toml:31; lib.rs:116-117), 0 wrong; both CAPPED, not used for absence.
+Sonnet drafter ×1 (closure-matrix doc): reviewed before commit.
+
 ## 2026-11-17 — RESULT: Mandelbrot AVX-512 gap closed without a library change
 
 Inner loops of ndarray and wide8 are instruction-identical on v4 (llvm-objdump). The 9% gap was the bench
