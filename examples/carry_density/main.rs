@@ -13,7 +13,8 @@
 //! The data is generated per target lane-carry probability `p` by simulating
 //! the sparse rule, so each lane carries with probability about `p` per step
 //! (a lane at +0 cannot carry, so the realized rate is printed beside it).
-//! One input lane in 16 is never touched, to exercise the identity.
+//! One input lane in 16 is never touched, to exercise the identity, and
+//! lane 63 is never touched at all, so the result's touched mask matters.
 //!
 //! Both arms must equal an independent `i64` oracle (values and touched
 //! mask) before a time is printed. Lab probe, no library API.
@@ -53,7 +54,9 @@ fn generate(p: f64, seed: u64) -> Vec<Pm> {
         .map(|_| {
             let (mut mag, mut pos) = ([0u8; 64], 0u64);
             for i in 0..64 {
-                if rng.range(0, 15) == 0 {
+                // Lane 63 is never touched over the whole fold, so the result
+                // has a lane whose absence the arms must keep.
+                if i == 63 || rng.range(0, 15) == 0 {
                     continue; // never touched: mag 0, pos 0
                 }
                 let s = state[i];
