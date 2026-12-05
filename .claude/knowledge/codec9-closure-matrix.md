@@ -160,7 +160,7 @@ Facts:
 
 Recommendation: a bound-certified fixed width chosen once per fold from (dot length × max |product|). No per-value dispatch, no dynamic integer type.
 
-Sparse carry escalation (`mul_pm` byte planes, `add_pm` carry masks) is the alternative where most lanes do not carry. Its crossover against plain i32 accumulation was not measured.
+Sparse carry escalation (`mul_pm` byte planes, `add_pm` carry masks) was the candidate alternative where most lanes do not carry. Measured 2026-12-05 (Section 14): it has **no crossover**. The dense widened fold wins at every density, including zero carries. REFUSED for sum folds.
 
 **NNUE (EXO-536 data, stockfish-rs#34, net nn-1b6a82263149, measured by that session):** every affine i8 weight is in ±127 (no -128), every affine input activation in 0..127, dot lengths 1024 / 62 / 32, observed fc_0 outputs need 18 bits plus sign. Verdicts:
 
@@ -230,7 +230,7 @@ Timing, ns per 64 lanes, same host and setup as Section 6, two passes each:
 2. ~~Vector `rem` and a vector `div_pm` for variable divisors~~ DONE 2026-12-05 (Section 13).
 3. `argmax`/`argmin` over a block.
 4. ~~B-scan migration to `ReinterpretBits` (blackboard U6)~~ DONE 2026-12-05 (Section 9).
-5. Carry-density sweep and an equal-semantics SIMD signed baseline.
+5. ~~Carry-density sweep and an equal-semantics SIMD signed baseline~~ DONE 2026-12-05 (Section 14): no crossover; dense wins.
 6. `avg_pm` on AVX2.
 7. NEON/wasm timing on hardware (correctness only so far).
 8. LG bridge W5 (lance-graph).
@@ -317,3 +317,30 @@ Open:
 - `lut_u8` reads two byte tables, so 128 reads per 64 lanes. A u16 table read would halve that.
 - AVX2 `F32x16::cast_i32` is still a scalar loop. Its out-of-range semantics need a decision first.
 - NEON and wasm timings are not measured (correctness only).
+
+## Section 14: Carry-density sweep (2026-12-05)
+
+Question: for an exact element-wise sum fold `acc[i] += x[i]` over P×M lanes, at what carry density does sparse escalation stop beating a dense widened accumulator?
+
+- **Sparse:** keep `u8` lanes with `add_pm`, and handle only the lanes in the carry mask (`#[cold]` escape). A carried lane spills its exact value into an `i32` side array and restarts at +0.
+- **Dense:** the equal-semantics widened baseline, `PmMac` with `b = +1`. It is exact with the same absence rules.
+
+Probe: `examples/carry_density`.
+- The data simulates the sparse rule, so each lane carries with a target probability p per step.
+- One input lane in 16 is never touched, and lane 63 is never touched at all.
+- Both arms must equal an i64 oracle (values and touched mask) before timing. Disables C1–C4 (escape value, restart, touched mask on each arm) are each red.
+
+ns per 64-lane step, 4096 steps, best of 30, two passes; AVX-512 default config, AVX2 `.cargo/config-v3.toml`:
+
+| realized lane-carry rate | steps with a carry | sparse/dense, AVX-512 | sparse/dense, AVX2 |
+|---|---|---|---|
+| 0 | 0 | 2.90–2.91 (11.0–12.5 vs 3.8–4.3) | 3.18–3.49 (44.1 vs 12.6–13.9) |
+| 0.02 % | 1.2 % | 2.78–2.96 | 3.48–3.49 |
+| 0.36 % | 21 % | 3.24–3.32 | 3.12–3.53 |
+| 1.4 % | 60 % | 3.92–3.94 | 3.72–3.84 |
+| 5.4 % | 97 % | 5.42–5.46 | 4.15–4.17 |
+| 46 % | ~100 % | 10.4–10.5 | 5.96–6.20 |
+
+Finding: there is no crossover. With no carries, the sparse arm is a pure `add_pm` fold. Its polarity routing (same/opposite polarity, min/max, three blends) costs about 3× one `PmMac` routing step, before any escape.
+
+Consequence: an exact sum or MAC fold widens on every step, with `PmMac`, or `PmMacWide` when unbounded. `add_pm` stays the right word for one pairwise sum whose result is read in P×M form. It is not an accumulator. Bounds: §8 and `MAC_STEPS`.
