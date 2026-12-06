@@ -489,7 +489,7 @@ pub fn matvec_dispatch(table: &[u8], energy_i8: &[i8], result: &mut [i32], n: us
             }
             return;
         }
-        if crate::simd_caps::simd_caps().avx2 && crate::simd_caps::simd_caps().avxvnni {
+        if cfg!(target_feature = "avx2") && crate::simd_caps::simd_caps().avxvnni {
             unsafe {
                 vnni2_matvec(table, energy_i8, result, n);
             }

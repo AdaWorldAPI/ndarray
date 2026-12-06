@@ -1,7 +1,7 @@
 //! CPU feature detection for JIT compilation.
 //!
-//! Maps runtime-detected CPU features to capabilities relevant for
-//! instruction selection. Pure Rust — no Cranelift dependency.
+//! Maps the build's compile-time target features to capabilities relevant
+//! for instruction selection. Pure Rust — no Cranelift dependency.
 
 /// Detected CPU capabilities relevant for JIT compilation.
 ///
@@ -26,23 +26,25 @@ pub struct CpuCaps {
 }
 
 impl CpuCaps {
-    /// Detect CPU capabilities at runtime.
+    /// The capabilities this build targets, fixed at compile time.
+    ///
+    /// SIMD dispatch in this crate is compile-time, so the JIT selects the
+    /// same instruction set as the rest of the binary instead of probing
+    /// the CPU.
     #[cfg(target_arch = "x86_64")]
     pub fn detect() -> Self {
-        // Read the process-wide `LazyLock` snapshot: detection runs once.
-        let caps = crate::simd_caps::simd_caps();
         Self {
-            has_avx2: caps.avx2,
-            has_avx512f: caps.avx512f,
-            has_avx512bw: caps.avx512bw,
-            has_avx512vl: caps.avx512vl,
-            has_avx512vpopcntdq: caps.avx512vpopcntdq,
-            has_fma: caps.fma,
-            has_bmi2: caps.bmi2,
+            has_avx2: cfg!(target_feature = "avx2"),
+            has_avx512f: cfg!(target_feature = "avx512f"),
+            has_avx512bw: cfg!(target_feature = "avx512bw"),
+            has_avx512vl: cfg!(target_feature = "avx512vl"),
+            has_avx512vpopcntdq: cfg!(target_feature = "avx512vpopcntdq"),
+            has_fma: cfg!(target_feature = "fma"),
+            has_bmi2: cfg!(target_feature = "bmi2"),
         }
     }
 
-    /// Detect CPU capabilities at runtime (non-x86: all false).
+    /// Non-x86: all false.
     #[cfg(not(target_arch = "x86_64"))]
     pub fn detect() -> Self {
         Self {

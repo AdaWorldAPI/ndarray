@@ -1482,11 +1482,12 @@ mod tests {
             }
             t.elapsed().as_secs_f64() * 1e3 / reps as f64
         };
-        let have_avx512 = crate::simd_caps::simd_caps().avx512f;
-        eprintln!("host amx={} avx512f={}", amx_available(), have_avx512);
+        // The F32x16 arm exists only in builds that target AVX-512F; the
+        // other arms run in every build.
+        let have_avx512 = cfg!(target_feature = "avx512f");
+        eprintln!("host amx={} build avx512f={}", amx_available(), have_avx512);
         if !have_avx512 {
-            eprintln!("no avx512f — skipping the F32x16 arm");
-            return;
+            eprintln!("build does not target avx512f — the F32x16 arm is skipped");
         }
         // Square 256..4096 (crosses the L2/L3-resident boundary), plus deep-K
         // and wide-N rectangles — small squares alone can flatter packing cost.
@@ -1505,13 +1506,17 @@ mod tests {
             let mut mm_ms =
                 time(&mut || crate::backend::native::gemm_f32(m, n, k, 1.0, &av, k, &bv, n, 0.0, &mut c, n));
             let r_mm = rel_max(&Array2::from_shape_vec((m, n), c.clone()).unwrap(), &expect);
-            let mut blk_ms = time(&mut || {
-                c.iter_mut().for_each(|x| *x = 0.0);
-                // SAFETY: `#[target_feature(enable = "avx512f")]`; guarded by the
-                // runtime check below, and this bench only runs when it passes.
-                unsafe { crate::backend::kernels_avx512::sgemm_blocked(m, n, k, 1.0, &av, k, &bv, n, &mut c, n) }
-            });
-            let r_blk = rel_max(&Array2::from_shape_vec((m, n), c.clone()).unwrap(), &expect);
+            let (mut blk_ms, r_blk) = if have_avx512 {
+                let ms = time(&mut || {
+                    c.iter_mut().for_each(|x| *x = 0.0);
+                    // SAFETY: `#[target_feature(enable = "avx512f")]`; this arm
+                    // runs only in builds that target AVX-512F.
+                    unsafe { crate::backend::kernels_avx512::sgemm_blocked(m, n, k, 1.0, &av, k, &bv, n, &mut c, n) }
+                });
+                (ms, rel_max(&Array2::from_shape_vec((m, n), c.clone()).unwrap(), &expect))
+            } else {
+                (f64::NAN, f32::NAN)
+            };
 
             let mut out = Array2::<f32>::zeros((m, n));
             let mut fast_ms = time(&mut || matmul_f32_bf16_fast(a.view(), b.view(), out.view_mut()).unwrap());

@@ -570,10 +570,10 @@ splat3d = ["std"]
 # quad-tree partition; the entropy coder + RDO loop land in later workers.
 codec = ["std"]
 
-# no_std polyfill for `static LazyLock` in `src/simd.rs` (sprint A12).
-# Pulls in `portable-atomic` with the `critical-section` impl plus the
-# `critical-section` runtime so we can build a once-cell-style cache for
-# the SIMD tier without `std::sync::LazyLock`. The unconditional
+# no_std targets without native atomics (e.g. thumbv6m): pulls in
+# `portable-atomic` with the `critical-section` impl plus the
+# `critical-section` runtime. (It once also held a runtime SIMD-tier
+# detection in `src/simd.rs`; SIMD dispatch is compile-time.) The unconditional
 # `portable-atomic` dependency below is itself optional, gated on this
 # feature; the target-specific block keeps the un-optional copy alive on
 # platforms that need it for atomic-pointer fallback.
