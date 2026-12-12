@@ -48,7 +48,13 @@ pub fn lut_u8(values: &[u8], table: &[u8; 256], out: &mut [u8]) {
     let (facets, tail) = values.as_chunks::<FACET_BYTES>();
     let (out_facets, out_tail) = out[..n].as_chunks_mut::<FACET_BYTES>();
     for (positions, o) in facets.iter().zip(out_facets) {
-        *o = positions.map(|v| table[usize::from(v)]);
+        // Write each position straight into the borrowed facet. `[T; N]::map`
+        // builds a new array and copies it in; it is not `#[inline]`, so
+        // when codegen-unit partitioning outlines it, that array is
+        // materialized on the stack.
+        for (&v, d) in positions.iter().zip(o.iter_mut()) {
+            *d = table[usize::from(v)];
+        }
     }
     for (&v, o) in tail.iter().zip(out_tail) {
         *o = table[usize::from(v)];
