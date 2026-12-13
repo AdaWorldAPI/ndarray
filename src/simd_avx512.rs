@@ -677,6 +677,41 @@ impl F64Mask8 {
 pub struct U8x64(pub __m512i);
 
 impl U8x64 {
+    /// Looks up every byte in a 256-entry `u16` table: lane `i` of the result
+    /// is `table.entries()[self[i]]`.
+    ///
+    /// Returns the 32 values for bytes 0..32 and the 32 values for bytes
+    /// 32..64, the same split as [`U16x32::from_u8x64_lo`] and
+    /// [`U16x32::from_u8x64_hi`].
+    ///
+    /// The lookup does not leave the register: four `vpgatherdd` read the
+    /// table at the positions the bytes hold, and `vpmovdw` keeps the low
+    /// half of each 4-byte read.
+    ///
+    /// ```
+    /// use ndarray::simd::{LookupU16, U8x64};
+    /// static T: LookupU16 = LookupU16::new([7; 256]);
+    /// let (lo, hi) = U8x64::splat(3).lookup_u16(&T);
+    /// assert_eq!((lo.to_array(), hi.to_array()), ([7; 32], [7; 32]));
+    /// ```
+    #[inline(always)]
+    pub fn lookup_u16(self, table: &crate::simd_stride::LookupU16) -> (U16x32, U16x32) {
+        // SAFETY: avx512f is compiled in on this arm. Every index is a
+        // zero-extended byte (0..=255), so each 4-byte read at
+        // `base + 2 * index` ends at or before byte 514 of the table, which
+        // `LookupU16` pads to 516 bytes; `gather_base` is derived from the
+        // whole table.
+        unsafe {
+            let base = table.gather_base().cast();
+            let words = |q: __m128i| _mm512_cvtepi32_epi16(_mm512_i32gather_epi32::<2>(_mm512_cvtepu8_epi32(q), base));
+            let join = |a: __m128i, b: __m128i| _mm512_inserti64x4::<1>(_mm512_castsi256_si512(words(a)), words(b));
+            (
+                U16x32(join(_mm512_castsi512_si128(self.0), _mm512_extracti32x4_epi32::<1>(self.0))),
+                U16x32(join(_mm512_extracti32x4_epi32::<2>(self.0), _mm512_extracti32x4_epi32::<3>(self.0))),
+            )
+        }
+    }
+
     /// The low four bits of every byte, `x & 0x0F`.
     ///
     /// ```

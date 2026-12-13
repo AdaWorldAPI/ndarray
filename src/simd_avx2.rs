@@ -3216,6 +3216,49 @@ impl U16x32 {
 
 #[cfg(not(all(target_feature = "avx", not(target_feature = "avx2"))))]
 impl U8x64 {
+    /// Looks up every byte in a 256-entry `u16` table: lane `i` of the result
+    /// is `table.entries()[self[i]]`.
+    ///
+    /// Returns the 32 values for bytes 0..32 and the 32 values for bytes
+    /// 32..64, the same split as `U16x32::from_u8x64_lo` / `from_u8x64_hi`.
+    ///
+    /// Eight `vpgatherdd` read the table at the positions the bytes hold.
+    /// Each 16 bytes are gathered as two groups, bytes 0..4 and 8..12, then
+    /// 4..8 and 12..16, so `vpackusdw`, which interleaves its inputs per
+    /// 128-bit lane, writes the 16 values in byte order.
+    ///
+    /// ```
+    /// use ndarray::simd::{LookupU16, U8x64};
+    /// static T: LookupU16 = LookupU16::new([7; 256]);
+    /// let (lo, hi) = U8x64::splat(3).lookup_u16(&T);
+    /// assert_eq!((lo.to_array(), hi.to_array()), ([7; 32], [7; 32]));
+    /// ```
+    #[inline(always)]
+    pub fn lookup_u16(self, table: &crate::simd_stride::LookupU16) -> (U16x32, U16x32) {
+        let mut out = [0u16; 64];
+        // SAFETY: AVX2 is a run-time precondition of this arm (see `U64x8::avx2_halves`).
+        // Every 4-byte source read lies inside the 64-byte `self.0` (offsets 0..=60);
+        // every 32-byte store lies inside the 128-byte `out`. Every gather index is a
+        // zero-extended byte, so each 4-byte table read at `base + 2 * index` ends at or
+        // before byte 514 of the table, which `LookupU16` pads to 516 bytes.
+        unsafe {
+            let base = table.gather_base().cast();
+            let low_half = _mm256_set1_epi32(0xFFFF);
+            let src = self.0.as_ptr();
+            let indices = |at: usize| _mm_cvtepu8_epi32(_mm_cvtsi32_si128(src.add(at).cast::<i32>().read_unaligned()));
+            let gather = |a: usize, b: usize| {
+                let idx = _mm256_set_m128i(indices(b), indices(a));
+                _mm256_and_si256(_mm256_i32gather_epi32::<2>(base, idx), low_half)
+            };
+            for step in 0..4 {
+                let at = step * 16;
+                let words = _mm256_packus_epi32(gather(at, at + 8), gather(at + 4, at + 12));
+                _mm256_storeu_si256(out.as_mut_ptr().add(at).cast(), words);
+            }
+        }
+        (U16x32::from_slice(&out[..32]), U16x32::from_slice(&out[32..]))
+    }
+
     /// The low four bits of every byte, `x & 0x0F`.
     ///
     /// ```

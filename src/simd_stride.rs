@@ -6,7 +6,9 @@
 //! assembled from shuffles and masks (CLAUDE.md, FACET STRIDE).
 //!
 //! This module holds the reusable forms of that shape: [`lut_u8`] for a
-//! plain byte table and [`lut9`] for an odd function over a canonical DR512
+//! plain byte table over slices, [`LookupU16`] for a byte-indexed `u16` table
+//! read without leaving the register ([`crate::simd::U8x64::lookup_u16`]),
+//! and [`lut9`] for an odd function over a canonical DR512
 //! lane (u8 magnitude plus ONE presence/polarity plane: P=0,M=0 is "never
 //! touched", not a second sign), so callers do not
 //! rebuild them. Like [`crate::simd_masking_ops`] it names no ISA and owns
@@ -58,6 +60,81 @@ pub fn lut_u8(values: &[u8], table: &[u8; 256], out: &mut [u8]) {
     }
     for (&v, o) in tail.iter().zip(out_tail) {
         *o = table[usize::from(v)];
+    }
+}
+
+/// A 256-entry `u16` table read by [`U8x64::lookup_u16`]: one entry per byte
+/// value.
+///
+/// The lookup reads every table entry with a 4-byte load at `2 * index`, so
+/// the table carries two zero entries after the 256 real ones. Entry 255's
+/// load then ends inside the table, and the extra two bytes are discarded.
+/// Build tables with [`LookupU16::new`] in a `static`, so every lookup reads
+/// the same memory.
+///
+/// [`U8x64::lookup_u16`]: crate::simd::U8x64::lookup_u16
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::simd::{LookupU16, U8x64};
+///
+/// static SQUARES: LookupU16 = LookupU16::new({
+///     let mut t = [0u16; 256];
+///     let mut i = 0;
+///     while i < 256 {
+///         t[i] = (i * i) as u16;
+///         i += 1;
+///     }
+///     t
+/// });
+///
+/// let (lo, hi) = U8x64::splat(200).lookup_u16(&SQUARES);
+/// assert_eq!(lo.to_array(), [40_000; 32]);
+/// assert_eq!(hi.to_array(), [40_000; 32]);
+/// ```
+#[derive(Clone, Debug)]
+#[repr(C, align(64))]
+pub struct LookupU16 {
+    entries: [u16; 256],
+    // Keeps the 4-byte read of entry 255 inside the table; never read as a value.
+    pad: [u16; 2],
+}
+
+impl LookupU16 {
+    /// Wraps `entries`, where `entries[b]` is the value looked up for byte `b`.
+    ///
+    /// ```
+    /// use ndarray::simd::LookupU16;
+    ///
+    /// let mut entries = [0u16; 256];
+    /// entries[10] = 1000;
+    /// let table = LookupU16::new(entries);
+    /// assert_eq!(table.entries()[10], 1000);
+    /// ```
+    pub const fn new(entries: [u16; 256]) -> Self {
+        Self { entries, pad: [0; 2] }
+    }
+
+    /// The 256 values, indexed by byte.
+    ///
+    /// ```
+    /// use ndarray::simd::LookupU16;
+    ///
+    /// let table = LookupU16::new(core::array::from_fn(|b| b as u16 * 3));
+    /// assert_eq!(table.entries()[255], 765);
+    /// assert_eq!(table.entries().len(), 256);
+    /// ```
+    pub fn entries(&self) -> &[u16; 256] {
+        &self.entries
+    }
+
+    /// Base address for the backends' 4-byte gathers: entry `b` starts at
+    /// byte `2 * b`. Derived from the whole table, not from `entries`, so
+    /// the read of entry 255 may extend into the padding.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn gather_base(&self) -> *const u8 {
+        (self as *const Self).cast()
     }
 }
 
@@ -248,6 +325,45 @@ mod tests {
         let mut out = vec![0u8; 256];
         lut_u8(&values, &t, &mut out);
         assert_eq!(out[..], t[..]);
+    }
+
+    /// Distinct, non-monotone entries: a wrong index or a byte read from
+    /// the wrong half of a 4-byte gather gives a different value.
+    static SCRAMBLED: LookupU16 = LookupU16::new({
+        let mut t = [0u16; 256];
+        let mut i = 0;
+        while i < 256 {
+            t[i] = ((i as u16).wrapping_mul(40_503) ^ 0xA5C3) | 1;
+            i += 1;
+        }
+        t
+    });
+
+    #[test]
+    fn lookup_u16_reads_every_byte_value_at_every_lane() {
+        use crate::simd::U8x64;
+        let e = SCRAMBLED.entries();
+        // Four rotations put every byte value 0..=255 at every one of the 64 lanes.
+        for shift in 0..256usize {
+            let bytes: [u8; 64] = core::array::from_fn(|i| ((i * 4 + shift) % 256) as u8);
+            let (lo, hi) = U8x64::from_array(bytes).lookup_u16(&SCRAMBLED);
+            let want = |at: usize| -> [u16; 32] { core::array::from_fn(|i| e[usize::from(bytes[at + i])]) };
+            assert_eq!(lo.to_array(), want(0), "shift {shift}: bytes 0..32");
+            assert_eq!(hi.to_array(), want(32), "shift {shift}: bytes 32..64");
+        }
+    }
+
+    #[test]
+    fn lookup_u16_index_255_is_the_last_entry_not_the_padding() {
+        use crate::simd::U8x64;
+        let mut entries = [0u16; 256];
+        entries[255] = 0xBEEF;
+        entries[254] = 0x1234;
+        assert_ne!(entries[255], entries[254], "the fixture must tell 255 from its neighbour");
+        let t = LookupU16::new(entries);
+        let (lo, hi) = U8x64::splat(255).lookup_u16(&t);
+        assert_eq!(lo.to_array(), [0xBEEF; 32]);
+        assert_eq!(hi.to_array(), [0xBEEF; 32]);
     }
 
     #[test]
