@@ -168,6 +168,9 @@ pub mod bnn_causal_trajectory;
 #[allow(missing_docs)]
 pub mod qualia;
 
+/// Sparse-feature `i16` accumulator with exact delta updates.
+pub mod feature_accumulator;
+
 // Sprint 2: Core Cognitive Layer
 #[allow(missing_docs)]
 pub mod kernels;
