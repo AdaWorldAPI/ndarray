@@ -22,7 +22,9 @@
 //!
 //! Both functions work in place on caller-owned slices: the weight table and
 //! the bias are borrowed, never copied, and every column is read through
-//! [`I16x32`] loads straight from the table.
+//! [`I16x32`] loads straight from the table. Lanes are combined with
+//! `I16x32::add` / `I16x32::sub`, which every SIMD backend provides with
+//! wrapping semantics.
 //!
 //! `dim` must be a multiple of 32, the lane count of [`I16x32`].
 
@@ -101,8 +103,8 @@ fn apply_column(acc: &mut [i16], weights: &[i16], feature: u32, sign: Sign) {
         let lhs = I16x32::from_slice(a);
         let rhs = I16x32::from_slice(w);
         let out = match sign {
-            Sign::Add => lhs + rhs,
-            Sign::Sub => lhs - rhs,
+            Sign::Add => lhs.add(rhs),
+            Sign::Sub => lhs.sub(rhs),
         };
         out.copy_to_slice(a);
     }
