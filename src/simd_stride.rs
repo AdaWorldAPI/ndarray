@@ -103,11 +103,28 @@ pub struct LookupU16 {
 
 impl LookupU16 {
     /// Wraps `entries`, where `entries[b]` is the value looked up for byte `b`.
+    ///
+    /// ```
+    /// use ndarray::simd::LookupU16;
+    ///
+    /// let mut entries = [0u16; 256];
+    /// entries[10] = 1000;
+    /// let table = LookupU16::new(entries);
+    /// assert_eq!(table.entries()[10], 1000);
+    /// ```
     pub const fn new(entries: [u16; 256]) -> Self {
         Self { entries, pad: [0; 2] }
     }
 
     /// The 256 values, indexed by byte.
+    ///
+    /// ```
+    /// use ndarray::simd::LookupU16;
+    ///
+    /// let table = LookupU16::new(core::array::from_fn(|b| b as u16 * 3));
+    /// assert_eq!(table.entries()[255], 765);
+    /// assert_eq!(table.entries().len(), 256);
+    /// ```
     pub fn entries(&self) -> &[u16; 256] {
         &self.entries
     }
