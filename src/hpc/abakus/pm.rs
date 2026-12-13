@@ -556,42 +556,32 @@ pub fn div_pm<R: crate::hpc::codec8::Rounding>(a: Pm, b: Pm, k: u16) -> PmQuotie
     }
 }
 
-/// `⌈2^16 / d⌉` for every divisor `d` in `2..=255`, low byte; 0 for `d <= 1`.
-const MAGIC_LO: [u8; 256] = magic_table(0);
-/// High byte of the same magic.
-const MAGIC_HI: [u8; 256] = magic_table(8);
-
-const fn magic_table(shift: u32) -> [u8; 256] {
-    let mut t = [0u8; 256];
+/// `⌈2^16 / d⌉` for every divisor `d` in `2..=255` (at most `2^15`, at
+/// `d = 2`); 0 for `d <= 1`.
+static MAGIC: crate::simd::LookupU16 = crate::simd::LookupU16::new({
+    let mut t = [0u16; 256];
     let mut d = 2;
     while d < 256 {
-        t[d] = ((65_536u32.div_ceil(d as u32)) >> shift) as u8;
+        t[d] = 65_536u32.div_ceil(d as u32) as u16;
         d += 1;
     }
     t
-}
+});
 
 /// Lane-wise `m_a / m_d` for 64 `u8` magnitudes, each with its own divisor:
 /// the quotient rounded by `mode`, and the floor remainder (meaningful only
 /// for `TowardZero`).
 ///
 /// The magic `⌈2^16 / d⌉` of every lane is one table read at the position
-/// the divisor already holds ([`crate::simd::lut_u8`], the facet-stride
-/// lookup: no byte is moved to find it), then the same `mul_high` and
-/// remainder as [`PmDivisor`]. `d = 1` is the dividend itself; `d = 0` reads
-/// magic 0, quotient 0, and is left to the caller.
+/// the divisor already holds ([`U8x64::lookup_u16`], which reads the table
+/// without moving the divisor out of the register), then the same
+/// `mul_high` and remainder as [`PmDivisor`]. `d = 1` is the dividend itself;
+/// `d = 0` reads magic 0, quotient 0, and is left to the caller.
 #[inline(always)]
 fn divrem_table(m: Mode, a: U8x64, d: U8x64) -> (U8x64, U8x64) {
-    use crate::simd::{lut_u8, U16x32};
-    let darr = d.to_array();
-    let (mut lo, mut hi) = ([0u8; 64], [0u8; 64]);
-    lut_u8(&darr, &MAGIC_LO, &mut lo);
-    lut_u8(&darr, &MAGIC_HI, &mut hi);
-    let (lo, hi) = (U8x64::from_array(lo), U8x64::from_array(hi));
-    // The two bytes do not overlap, so the saturating add is exact.
-    let magic = |f: fn(U8x64) -> U16x32| f(lo).saturating_add(f(hi).shl(8));
+    let (magic_lo, magic_hi) = d.lookup_u16(&MAGIC);
     let one = d.cmpeq_mask(U8x64::splat(1));
-    magic_divrem(m, a, d, magic(U16x32::from_u8x64_lo), magic(U16x32::from_u8x64_hi), one)
+    magic_divrem(m, a, d, magic_lo, magic_hi, one)
 }
 
 /// The shared body of [`PmDivisor::div`] and [`divrem_table`]: the quotient

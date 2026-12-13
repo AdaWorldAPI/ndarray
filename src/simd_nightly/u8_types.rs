@@ -29,6 +29,31 @@ use core::simd::{u8x32 as core_u8x32, u8x64 as core_u8x64, Simd};
 pub struct U8x64(pub core_u8x64);
 
 impl U8x64 {
+    /// Looks up every byte in a 256-entry `u16` table: lane `i` of the result
+    /// is `table.entries()[self[i]]`.
+    ///
+    /// Returns the 32 values for bytes 0..32 and the 32 values for bytes
+    /// 32..64, the same split as `U16x32::from_u8x64_lo` / `from_u8x64_hi`.
+    /// Each half is one `core::simd` gather; every byte is a valid index.
+    ///
+    /// ```
+    /// use ndarray::simd::{LookupU16, U8x64};
+    /// static T: LookupU16 = LookupU16::new([7; 256]);
+    /// let (lo, hi) = U8x64::splat(3).lookup_u16(&T);
+    /// assert_eq!((lo.to_array(), hi.to_array()), ([7; 32], [7; 32]));
+    /// ```
+    #[inline(always)]
+    pub fn lookup_u16(
+        self, table: &crate::simd_stride::LookupU16,
+    ) -> (crate::simd_nightly::U16x32, crate::simd_nightly::U16x32) {
+        let bytes = self.0.to_array();
+        let read = |at: usize| {
+            let idx: Simd<usize, 32> = Simd::<u8, 32>::from_slice(&bytes[at..at + 32]).cast();
+            crate::simd_nightly::U16x32(Simd::gather_or_default(table.entries(), idx))
+        };
+        (read(0), read(32))
+    }
+
     /// The low four bits of every byte, `x & 0x0F`.
     ///
     /// ```

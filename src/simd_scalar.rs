@@ -2036,6 +2036,25 @@ impl MulAssign for U8x64 {
 
 // U8x64 extra methods — byte-level operations for palette codec, nibble, byte scan
 impl U8x64 {
+    /// Looks up every byte in a 256-entry `u16` table: lane `i` of the result
+    /// is `table.entries()[self[i]]`.
+    ///
+    /// Returns the 32 values for bytes 0..32 and the 32 values for bytes
+    /// 32..64, the same split as `U16x32::from_u8x64_lo` / `from_u8x64_hi`.
+    ///
+    /// ```
+    /// use ndarray::simd::{LookupU16, U8x64};
+    /// static T: LookupU16 = LookupU16::new([7; 256]);
+    /// let (lo, hi) = U8x64::splat(3).lookup_u16(&T);
+    /// assert_eq!((lo.to_array(), hi.to_array()), ([7; 32], [7; 32]));
+    /// ```
+    #[inline(always)]
+    pub fn lookup_u16(self, table: &crate::simd_stride::LookupU16) -> (U16x32, U16x32) {
+        let e = table.entries();
+        let read = |at: usize| U16x32(core::array::from_fn(|i| e[usize::from(self.0[at + i])]));
+        (read(0), read(32))
+    }
+
     /// The low four bits of every byte, `x & 0x0F`.
     ///
     /// ```
