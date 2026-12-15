@@ -9,13 +9,13 @@
 //! `--features runtime-dispatch`):
 //!
 //! * x86_64 `avx512f`: `simd_avx512.rs`.
-//! * x86_64 `avx2`, no `avx512f`: `simd_avx2.rs`. This arm is also what a
-//!   baseline x86-64 build compiles, and `cpu_guard` refuses to start such a
-//!   build on a CPU without AVX2.
+//! * x86_64 `avx2`, no `avx512f`: `simd_avx2.rs`. Its AVX2 code is compiled only
+//!   with `avx2` enabled; nothing relies on AVX2 being present at run time.
 //! * x86_64 `avx`, no `avx2`: `simd_avx.rs` (`.cargo/config-avx.toml`).
-//! * x86_64 `sse4.2`, no `avx` (x86-64-v2, `.cargo/config-v2.toml`):
-//!   `simd_scalar.rs`. The AVX2/AVX-512 types wrap 256/512-bit registers, so
-//!   this arm uses plain arrays that LLVM compiles to SSE.
+//! * x86_64 without `avx` (the plain x86-64 baseline and x86-64-v2,
+//!   `.cargo/config-v2.toml`): `simd_scalar.rs`. The AVX2/AVX-512 types wrap
+//!   256/512-bit registers, so these builds use plain arrays that LLVM
+//!   compiles to SSE.
 //! * aarch64: NEON; wasm32 with `simd128`: `simd_wasm.rs`; any other target:
 //!   `simd_scalar.rs`. The `nightly-simd` feature replaces all of these with
 //!   `core::simd` for validation only.
@@ -236,7 +236,7 @@ pub use crate::simd_avx512::{BF16x16, BF16x8};
 #[cfg(all(
     target_arch = "x86_64",
     not(target_feature = "avx512f"),
-    not(all(target_feature = "sse4.2", not(target_feature = "avx"))),
+    not(not(target_feature = "avx")),
     not(feature = "nightly-simd")
 ))]
 pub use crate::simd_avx512::{
@@ -247,7 +247,7 @@ pub use crate::simd_avx512::{
 #[cfg(all(
     target_arch = "x86_64",
     not(target_feature = "avx512f"),
-    not(all(target_feature = "sse4.2", not(target_feature = "avx"))),
+    not(not(target_feature = "avx")),
     not(feature = "nightly-simd")
 ))]
 pub use crate::simd_avx2::{
@@ -263,7 +263,7 @@ pub use crate::simd_avx2::{
 // from both tier branches.
 #[cfg(all(
     target_arch = "x86_64",
-    not(all(target_feature = "sse4.2", not(target_feature = "avx"))),
+    not(not(target_feature = "avx")),
     not(feature = "nightly-simd")
 ))]
 pub use crate::simd_avx2::{u8x32, U8x32};
@@ -280,7 +280,7 @@ pub use crate::simd_avx2::{u8x32, U8x32};
 #[cfg(all(
     any(
         not(target_arch = "x86_64"),
-        all(target_feature = "sse4.2", not(target_feature = "avx"))
+        not(target_feature = "avx")
     ),
     not(feature = "nightly-simd")
 ))]
@@ -357,10 +357,10 @@ pub use scalar::{
             not(target_arch = "aarch64"),
             not(all(target_arch = "wasm32", target_feature = "simd128"))
         ),
-        // x86-64-v2 (SSE4.2, no AVX): `simd_avx2.rs`/`simd_avx512.rs` types wrap
+        // x86-64 without AVX (baseline, v2): `simd_avx2.rs`/`simd_avx512.rs` types wrap
         // 256/512-bit registers, so this arm takes the scalar realization, which
         // LLVM vectorizes to SSE. Plan: `.claude/plans/simd-sse-v2-tier-v1.md`.
-        all(target_arch = "x86_64", all(target_feature = "sse4.2", not(target_feature = "avx")))
+        all(target_arch = "x86_64", not(target_feature = "avx"))
     ),
     not(feature = "nightly-simd")
 ))]
@@ -1321,7 +1321,7 @@ mod tests {
     #[cfg(all(
         feature = "std",
         target_arch = "x86_64",
-        not(all(target_feature = "sse4.2", not(target_feature = "avx")))
+        not(not(target_feature = "avx"))
     ))]
     #[test]
     fn x86_256bit_integer_methods_match_scalar() {
@@ -1377,7 +1377,7 @@ mod tests {
     /// end. On the AVX-without-AVX2 arm the same name is `simd_avx::dot_i8`.
     #[cfg(all(
         target_arch = "x86_64",
-        not(all(target_feature = "sse4.2", not(target_feature = "avx")))
+        not(not(target_feature = "avx"))
     ))]
     #[test]
     fn simd_avx2_dot_i8_is_exact() {

@@ -1383,8 +1383,9 @@ impl I16x32 {
     }
 }
 
-// AVX2 widen; the AVX-without-AVX2 arm realizes it in `simd_avx.rs`.
-#[cfg(not(all(target_feature = "avx", not(target_feature = "avx2"))))]
+// AVX2 widen, compiled only with AVX2 enabled; the AVX-without-AVX2 arm realizes
+// it in `simd_avx.rs`, and builds without AVX take the scalar backend.
+#[cfg(target_feature = "avx2")]
 impl I16x32 {
     /// Bytes 0..32 of `v`, sign-extended to `i16`: lane `i` is `v[i] as i16`. The signed
     /// counterpart of `U16x32::from_u8x64_lo`; every `i8`, `-128` included, keeps its value.
@@ -1415,7 +1416,7 @@ impl I16x32 {
     #[inline(always)]
     fn sign_extend_i8(bytes: &[i8; 32]) -> Self {
         let mut out = [0i16; 32];
-        // SAFETY: AVX2 present by this arm's contract (see `U64x8::avx2_halves`). The loads
+        // SAFETY: `avx2` is compiled in (this impl's cfg), so the CPU has it. The loads
         // read the two 16-byte halves of the 32-byte `bytes`; the stores write the two
         // 32-byte halves of the 64-byte `out`.
         unsafe {
@@ -4306,7 +4307,7 @@ impl Default for U8x32 {
 #[cfg(all(
     test,
     target_arch = "x86_64",
-    not(all(target_feature = "sse4.2", not(target_feature = "avx")))
+    not(not(target_feature = "avx"))
 ))]
 mod u8x32_tests {
     use super::U8x32;
@@ -4507,7 +4508,7 @@ pub type i64x4 = I64x4;
 
 // Off the x86-64-v2 arm: these call AVX2 intrinsics directly, and a v2 build
 // (SSE4.2, no AVX) routes `crate::simd` to the scalar realization instead.
-#[cfg(all(test, not(all(target_feature = "sse4.2", not(target_feature = "avx")))))]
+#[cfg(all(test, not(not(target_feature = "avx"))))]
 mod tests {
     use super::*;
 
@@ -5064,7 +5065,7 @@ impl F16Scaler {
 
 // Off the x86-64-v2 arm: these call AVX2 intrinsics directly, and a v2 build
 // (SSE4.2, no AVX) routes `crate::simd` to the scalar realization instead.
-#[cfg(all(test, not(all(target_feature = "sse4.2", not(target_feature = "avx")))))]
+#[cfg(all(test, not(not(target_feature = "avx"))))]
 mod f16_precision_tests {
     use super::*;
 

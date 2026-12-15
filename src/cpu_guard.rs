@@ -14,14 +14,10 @@
 //! (CPUID and XCR0 read directly, see below), and names every feature that is
 //! missing. x86_64 only for now; aarch64 is documented below as not covered.
 //!
-//! It also enforces one floor that is NOT a compile-time feature: **AVX2 on
-//! every x86_64 build that uses the AVX2 realization.** `crate::simd` selects
-//! that realization whenever AVX-512 is absent, except on the AVX-without-AVX2
-//! arm (`simd_avx.rs`), and it calls AVX2 intrinsics without a runtime check,
-//! so a baseline build compiled without `avx2` still needs AVX2 the moment it
-//! touches the SIMD types. The floor is checked once, here, at startup, and
-//! never per call: dispatch stays compile-time (operator, 2026-10-10, after
-//! codex review on PR #348).
+//! There is no floor beyond the compiled features: `crate::simd` uses AVX2
+//! code only when `avx2` is compiled in, and an x86_64 build without `avx`
+//! takes the scalar realization, so no build relies on a feature it was not
+//! compiled with.
 //!
 //! # What it does not do
 //!
@@ -85,11 +81,6 @@
 //!   guard".
 //! * Silent when it should be: the same `x86-64-v3` build under `-cpu Haswell`
 //!   runs normally (exit 0).
-//! * AVX2 floor: a baseline build (no `target-cpu`, CI's flags) under
-//!   `-cpu Nehalem|SandyBridge|IvyBridge` prints the AVX2 message and exits
-//!   132; under `-cpu Haswell|max` it runs normally. Such a build is not
-//!   VEX-encoded, so on a pre-AVX CPU the guard runs and reports instead of
-//!   faulting.
 
 use std::fmt;
 
@@ -102,8 +93,7 @@ pub type MissingFeature = &'static str;
 /// feature and how to rebuild.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildCpuMismatch {
-    /// Features the build needs that the running CPU does not report: those
-    /// enabled at compile time, plus the x86_64 AVX2 floor.
+    /// Features enabled at compile time that the running CPU does not report.
     pub missing: Vec<MissingFeature>,
 }
 
@@ -296,22 +286,6 @@ const FEATURES: &[FeatureRow] = {
     )
 };
 
-/// The floor of `crate::simd`'s AVX2 realization (see the module docs):
-/// required on every x86_64 build that compiles that realization in, whatever
-/// its target features. Two x86_64 builds do not, and the compiled-feature
-/// table already enforces what each needs: the AVX-without-AVX2 arm
-/// (`simd_avx.rs`, `.cargo/config-avx.toml`) and the x86-64-v2 arm
-/// (SSE4.2 without AVX, the scalar realization, `.cargo/config-v2.toml`).
-/// Together they are exactly `sse4.2` without `avx2`.
-#[cfg(target_arch = "x86_64")]
-const BACKEND_FLOOR: &[FeatureRow] =
-    &[("avx2", cfg!(not(all(target_feature = "sse4.2", not(target_feature = "avx2")))), || {
-        cpuid::bit(7, 0, 'b', 5) && cpuid::os_avx()
-    })];
-
-#[cfg(not(target_arch = "x86_64"))]
-const BACKEND_FLOOR: &[FeatureRow] = &[];
-
 // aarch64 is NOT covered yet, deliberately: `is_aarch64_feature_detected!`
 // has the same compile-time short-circuit, so a table built on it could never
 // fire, and a guard that cannot fire is worse than none (it reads as coverage).
@@ -325,13 +299,7 @@ const FEATURES: &[FeatureRow] = &[];
 /// Empty on a CPU that supports the build, and always empty on architectures
 /// this guard does not cover yet (anything but x86_64).
 pub fn missing_build_features() -> Vec<MissingFeature> {
-    let mut missing = missing_in(FEATURES);
-    for f in missing_in(BACKEND_FLOOR) {
-        if !missing.contains(&f) {
-            missing.push(f);
-        }
-    }
-    missing
+    missing_in(FEATURES)
 }
 
 fn missing_in(table: &[FeatureRow]) -> Vec<MissingFeature> {
@@ -781,19 +749,6 @@ mod tests {
         // Can-stay-silent: a CPU lacking a feature the build does not use is fine.
         let table: &[FeatureRow] = &[("a", false, || false), ("b", true, || true)];
         assert!(missing_in(table).is_empty());
-    }
-
-    #[test]
-    #[cfg(target_arch = "x86_64")]
-    fn avx2_is_required_unless_the_avx_or_v2_arm_is_compiled_in() {
-        // A baseline build (no `sse4.2` compiled in) still reaches the AVX2
-        // SIMD backend, so the floor applies to it; the AVX-without-AVX2 arm
-        // and the x86-64-v2 arm are exempt, because neither selects it.
-        let avx_arm = cfg!(all(target_feature = "avx", not(target_feature = "avx2")));
-        let v2_arm = cfg!(all(target_feature = "sse4.2", not(target_feature = "avx")));
-        assert!(BACKEND_FLOOR
-            .iter()
-            .any(|&(n, compiled, _)| n == "avx2" && compiled == !(avx_arm || v2_arm)));
     }
 
     #[test]
