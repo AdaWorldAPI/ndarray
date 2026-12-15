@@ -1,3 +1,15 @@
+## 2026-12-15 — RESULT: Codec9 encode rounds the exact quotient once (EXO-631)
+
+Branch `claude/codec9-exact-quotient`.
+- **Defect.** `encode_with_scale` and `encode_checked_with_scale` computed `R::round(value / scale)`, which rounds twice: the f32 division rounds the quotient to 24 bits, then `R` rounds it to an integer.
+- **How it was found.** The face-detector op-143 PmMac probe, through lance-graph's `pm_conv2`. Weight `0xbd7d2000` over its per-channel scale `0x394542a1` (max|w|/511) has the exact quotient -328.500008. The f32 quotient is -328.5, and TiesEven gave -328 instead of -329. 1754-3906 accumulators of 399,360 differed from an f64 reference; the task metrics agreed to 4 decimals.
+- **Fix.** `quotient_magnitude::<R>` splits both f32 into significand · 2^exponent and rounds `a · 2^(p-q) / b` with `R::div_round`, the integer rounder `abakus::pm` already uses. The sign is applied after rounding, which is exact because both nearest modes are symmetric. A touched zero is still +0; ±2^63 behaves as before.
+- **Tests.** `hpc::codec9` 16/16. The full lib run with `--no-default-features --features std` passes 2650. Clippy is clean.
+- **Red checks.** With the f32 division put back, `a_quotient_just_past_a_half_is_not_rounded_as_a_tie` and `checked_encode_rounds_the_exact_quotient_once` both fail. The second compares against an independent exact-rational reference on 200k constructed near-ties, exact ties included.
+- **Cost.** 1 Mi values, scale 1/255, `encode_touched_batch`: 12.6 ns/value, against 7.8 for the old f32 division (u128 division per lane). One machine, release, best of 7.
+- **Not changed: Codec8.** `encode_one` has the same `R::round(v / SCALE)`, but there it is the contract: Codec8 is held bit-for-bit to TFLite's and ONNX's f32 quantizers (`tflite_act_matches_quantize_f32_to_i8_bit_for_bit`).
+- **Loose end.** A u64 fast path when the shifted operands fit 64 bits would recover most of the cost. Unmeasured.
+
 ## 2026-12-05 — RESULT: ADD_MUL (EXO-535, after #445)
 
 Element-wise exact MAC: `abakus::pm::{PmMac, PmMacWide, PmMacSum, MAC_STEPS}`, plus `PmDivisor`. The
