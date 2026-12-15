@@ -1383,6 +1383,53 @@ impl I16x32 {
     }
 }
 
+// AVX2 widen, compiled only with AVX2 enabled; the AVX-without-AVX2 arm realizes
+// it in `simd_avx.rs`, and builds without AVX take the scalar backend.
+#[cfg(target_feature = "avx2")]
+impl I16x32 {
+    /// Bytes 0..32 of `v`, sign-extended to `i16`: lane `i` is `v[i] as i16`. The signed
+    /// counterpart of `U16x32::from_u8x64_lo`; every `i8`, `-128` included, keeps its value.
+    ///
+    /// ```
+    /// use ndarray::simd::{I16x32, I8x64};
+    /// let mut a = [0i8; 64];
+    /// a[..4].copy_from_slice(&[i8::MIN, -1, 0, i8::MAX]);
+    /// a[32..36].copy_from_slice(&[-2, 5, -128, 127]);
+    /// let v = I8x64::from_array(a);
+    /// assert_eq!(I16x32::from_i8x64_lo(v).to_array()[..4], [-128, -1, 0, 127]);
+    /// assert_eq!(I16x32::from_i8x64_hi(v).to_array()[..4], [-2, 5, -128, 127]);
+    /// ```
+    #[inline(always)]
+    pub fn from_i8x64_lo(v: I8x64) -> Self {
+        Self::sign_extend_i8(&v.0.as_chunks::<32>().0[0])
+    }
+
+    /// Bytes 32..64 of `v`, sign-extended to `i16`: lane `i` is `v[32 + i] as i16`. See
+    /// [`Self::from_i8x64_lo`].
+    #[inline(always)]
+    pub fn from_i8x64_hi(v: I8x64) -> Self {
+        Self::sign_extend_i8(&v.0.as_chunks::<32>().0[1])
+    }
+
+    /// The 32 bytes of `bytes`, sign-extended to `i16` with `vpmovsxbw` (16 bytes per
+    /// 256-bit result).
+    #[inline(always)]
+    fn sign_extend_i8(bytes: &[i8; 32]) -> Self {
+        let mut out = [0i16; 32];
+        // SAFETY: `avx2` is compiled in (this impl's cfg), so the CPU has it. The loads
+        // read the two 16-byte halves of the 32-byte `bytes`; the stores write the two
+        // 32-byte halves of the 64-byte `out`.
+        unsafe {
+            let p = bytes.as_ptr() as *const __m128i;
+            let o = out.as_mut_ptr() as *mut __m256i;
+            for h in 0..2 {
+                _mm256_storeu_si256(o.add(h), _mm256_cvtepi8_epi16(_mm_loadu_si128(p.add(h))));
+            }
+        }
+        Self(out)
+    }
+}
+
 // I8x64 / I16x32: AVX2 scalar polyfill — methods matching the AVX-512BW API
 impl I8x64 {
     #[inline(always)]
@@ -1434,51 +1481,6 @@ impl I8x64 {
 }
 
 impl I16x32 {
-    /// Bytes 0..32 of `v`, sign-extended to `i16`: lane `i` is `v[i] as i16`. The signed
-    /// counterpart of `U16x32::from_u8x64_lo`; every `i8`, `-128` included, keeps its value.
-    ///
-    /// ```
-    /// use ndarray::simd::{I16x32, I8x64};
-    /// let mut a = [0i8; 64];
-    /// a[..4].copy_from_slice(&[i8::MIN, -1, 0, i8::MAX]);
-    /// a[32..36].copy_from_slice(&[-2, 5, -128, 127]);
-    /// let v = I8x64::from_array(a);
-    /// assert_eq!(I16x32::from_i8x64_lo(v).to_array()[..4], [-128, -1, 0, 127]);
-    /// assert_eq!(I16x32::from_i8x64_hi(v).to_array()[..4], [-2, 5, -128, 127]);
-    /// ```
-    #[inline(always)]
-    pub fn from_i8x64_lo(v: I8x64) -> Self {
-        Self::sign_extend_i8(&v.0.as_chunks::<32>().0[0])
-    }
-
-    /// Bytes 32..64 of `v`, sign-extended to `i16`: lane `i` is `v[32 + i] as i16`. See
-    /// [`Self::from_i8x64_lo`].
-    #[inline(always)]
-    pub fn from_i8x64_hi(v: I8x64) -> Self {
-        Self::sign_extend_i8(&v.0.as_chunks::<32>().0[1])
-    }
-
-    /// The 32 bytes of `bytes`, sign-extended to `i16`. SSE2, so it serves the baseline
-    /// x86-64 build as well as AVX and AVX2: a byte interleaved with itself fills a 16-bit
-    /// lane with `(b << 8) | b`, and an arithmetic shift right by 8 leaves `b` sign-extended.
-    #[inline(always)]
-    fn sign_extend_i8(bytes: &[i8; 32]) -> Self {
-        use core::arch::x86_64::*;
-        let mut out = [0i16; 32];
-        // SAFETY: SSE2 baseline. The loads read the two 16-byte halves of the 32-byte `bytes`;
-        // the stores write the four 16-byte quarters of the 64-byte `out`.
-        unsafe {
-            let p = bytes.as_ptr() as *const __m128i;
-            let o = out.as_mut_ptr() as *mut __m128i;
-            for q in 0..2 {
-                let b = _mm_loadu_si128(p.add(q));
-                _mm_storeu_si128(o.add(2 * q), _mm_srai_epi16(_mm_unpacklo_epi8(b, b), 8));
-                _mm_storeu_si128(o.add(2 * q + 1), _mm_srai_epi16(_mm_unpackhi_epi8(b, b), 8));
-            }
-        }
-        Self(out)
-    }
-
     /// Narrow two 32×i16 vectors to one 64×i8 vector with signed saturation: lanes 0..32
     /// come from `self`, lanes 32..64 from `hi`, each clamped to `-128..=127`.
     ///
@@ -4302,11 +4304,7 @@ impl Default for U8x32 {
 
 // Off the x86-64-v2 arm: these call AVX2 intrinsics directly, and a v2 build
 // (SSE4.2, no AVX) routes `crate::simd` to the scalar realization instead.
-#[cfg(all(
-    test,
-    target_arch = "x86_64",
-    not(all(target_feature = "sse4.2", not(target_feature = "avx")))
-))]
+#[cfg(all(test, target_arch = "x86_64", target_feature = "avx"))]
 mod u8x32_tests {
     use super::U8x32;
 
@@ -4506,7 +4504,7 @@ pub type i64x4 = I64x4;
 
 // Off the x86-64-v2 arm: these call AVX2 intrinsics directly, and a v2 build
 // (SSE4.2, no AVX) routes `crate::simd` to the scalar realization instead.
-#[cfg(all(test, not(all(target_feature = "sse4.2", not(target_feature = "avx")))))]
+#[cfg(all(test, target_feature = "avx"))]
 mod tests {
     use super::*;
 
@@ -5063,7 +5061,7 @@ impl F16Scaler {
 
 // Off the x86-64-v2 arm: these call AVX2 intrinsics directly, and a v2 build
 // (SSE4.2, no AVX) routes `crate::simd` to the scalar realization instead.
-#[cfg(all(test, not(all(target_feature = "sse4.2", not(target_feature = "avx")))))]
+#[cfg(all(test, target_feature = "avx"))]
 mod f16_precision_tests {
     use super::*;
 
