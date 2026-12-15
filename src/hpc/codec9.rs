@@ -821,6 +821,116 @@ mod tests {
         assert!(checked >= 4, "only {checked} constructed false ties: the shortcut's failure mode is not exercised");
     }
 
+    /// The case that was measured: a binary16 weight (op 143 of the face
+    /// detector) over its f32 per-channel scale max|w|/511. The exact quotient
+    /// is -328.500008..., the f32 quotient is -328.5, and the old encoder
+    /// rounded that manufactured tie to -328. One rounding gives -329.
+    /// (Kept beside #458's tests as a second, independent guard.)
+    #[test]
+    fn a_quotient_just_past_a_half_is_not_rounded_as_a_tie() {
+        let w = f32::from_bits(0xbd7d_2000); // -0.061798095703125
+        let s = f32::from_bits(0x3945_42a1); // 0.00018812205...
+        assert_eq!(w / s, -328.5, "can-fire: the f32 division manufactures the tie");
+        assert_eq!((w / s).round_ties_even(), -328.0, "the old double rounding");
+        let even = Codec9Runtime::<TiesEven>::new(s).unwrap();
+        let away = Codec9Runtime::<TiesAway>::new(s).unwrap();
+        assert_eq!(even.encode_touched_checked(w), Ok(Quantized9::Wide(-329)));
+        assert_eq!(away.encode_touched_checked(w), Ok(Quantized9::Wide(-329)));
+        // An exact tie still follows the rounding mode: 0.75 / 0.5 = 1.5 and
+        // -328.5 * 0.25 / 0.25 = -328.5, both exact.
+        let half = Codec9Runtime::<TiesEven>::new(0.5).unwrap();
+        assert_eq!(half.encode_touched(0.75).unwrap().value(), Some(2), "1.5 ties to even");
+        let quarter = Codec9Runtime::<TiesEven>::new(0.25).unwrap();
+        assert_eq!(quarter.encode_touched_checked(-82.125), Ok(Quantized9::Wide(-328)), "-328.5 ties to even");
+        let quarter_away = Codec9Runtime::<TiesAway>::new(0.25).unwrap();
+        assert_eq!(quarter_away.encode_touched_checked(-82.125), Ok(Quantized9::Wide(-329)), "-328.5 ties away");
+    }
+
+    /// The exact quotient `value / scale` of two f32 as a reduced pair of
+    /// integers `(num, den)` scaled by a power of two, rounded by the
+    /// reference rule for nearest, ties as `away` says. Independent of the
+    /// encoder: it compares `2 * num` with `(2k + 1) * den` directly.
+    fn reference_round(value: f32, scale: f32, away: bool) -> i128 {
+        fn parts(x: f32) -> (i128, i32) {
+            let bits = x.to_bits() & 0x7FFF_FFFF;
+            let (frac, e) = (i128::from(bits & 0x7F_FFFF), (bits >> 23) as i32);
+            if e == 0 {
+                (frac, -149)
+            } else {
+                (frac | 0x80_0000, e - 150)
+            }
+        }
+        let ((a, p), (b, q)) = (parts(value), parts(scale));
+        // value / scale = a * 2^(p - q) / b; keep both sides integral.
+        let (num, den) = if p >= q { (a << (p - q), b) } else { (a, b << (q - p)) };
+        let k = num / den; // floor of the magnitude
+        let twice_rem = 2 * (num - k * den);
+        let m = match twice_rem.cmp(&den) {
+            core::cmp::Ordering::Less => k,
+            core::cmp::Ordering::Greater => k + 1,
+            core::cmp::Ordering::Equal if away => k + 1,
+            core::cmp::Ordering::Equal => k + (k & 1),
+        };
+        if value.is_sign_negative() {
+            -m
+        } else {
+            m
+        }
+    }
+
+    /// Near-ties built on purpose: f32((k + 1/2) * s) lands within an ulp of a
+    /// half on either side, or exactly on it. Every one must round as the
+    /// exact quotient says. Can-fire: the f32 division disagrees on some.
+    #[test]
+    fn checked_encode_rounds_the_exact_quotient_once() {
+        let mut s = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let (mut cases, mut exact_ties, mut f32_wrong) = (0usize, 0usize, 0usize);
+        for _ in 0..200_000 {
+            let r = next();
+            let scale = f32::from_bits(0x3000_0000 + (r as u32 & 0x0FFF_FFFF)); // ~1e-10 .. ~1e-1
+            let k = (r >> 32) as i64 % 4096 - 2048;
+            let value = ((k as f64 + 0.5) * f64::from(scale)) as f32;
+            if !value.is_finite() || scale <= 0.0 {
+                continue;
+            }
+            cases += 1;
+            for away in [false, true] {
+                let want = reference_round(value, scale, away);
+                let got = if away {
+                    Codec9Runtime::<TiesAway>::new(scale)
+                        .unwrap()
+                        .encode_touched_checked(value)
+                } else {
+                    Codec9Runtime::<TiesEven>::new(scale)
+                        .unwrap()
+                        .encode_touched_checked(value)
+                };
+                let got = match got.unwrap() {
+                    Quantized9::Lane(l) => i128::from(l.value().unwrap()),
+                    Quantized9::Wide(w) => i128::from(w),
+                };
+                assert_eq!(got, want, "{value:e} / {scale:e} away={away}");
+                let old = if away {
+                    (value / scale).round()
+                } else {
+                    (value / scale).round_ties_even()
+                };
+                f32_wrong += usize::from(old as i128 != want);
+            }
+            // The reference saw an exact half when (2k+1) * scale is exact in f32.
+            exact_ties += usize::from(f64::from(value) == (k as f64 + 0.5) * f64::from(scale));
+        }
+        assert!(cases > 190_000, "{cases}");
+        assert!(exact_ties > 0, "the corpus holds exact ties too: {exact_ties}");
+        assert!(f32_wrong > 0, "can-fire: the old f32 quotient disagrees somewhere ({f32_wrong})");
+    }
+
     #[test]
     fn decode_and_reencode_touched_values_preserve_the_entire_numeric_domain() {
         for code in 1..512u16 {
