@@ -2629,8 +2629,48 @@ pub mod wasm32_simd {
     }
 
     // The 32×i16 and 64×8 rungs come from the scalar backend on this arm (see `simd.rs`); their
-    // narrows are realized here with simd128 and gated off in `simd_scalar.rs`.
+    // narrows and widens are realized here with simd128 and gated off in `simd_scalar.rs`.
     impl crate::simd::I16x32 {
+        /// Bytes 0..32 of `v`, sign-extended to `i16`: lane `i` is `v[i] as i16`. The signed
+        /// counterpart of `U16x32::from_u8x64_lo`; every `i8`, `-128` included, keeps its value.
+        ///
+        /// ```
+        /// use ndarray::simd::{I16x32, I8x64};
+        /// let mut a = [0i8; 64];
+        /// a[..4].copy_from_slice(&[i8::MIN, -1, 0, i8::MAX]);
+        /// a[32..36].copy_from_slice(&[-2, 5, -128, 127]);
+        /// let v = I8x64::from_array(a);
+        /// assert_eq!(I16x32::from_i8x64_lo(v).to_array()[..4], [-128, -1, 0, 127]);
+        /// assert_eq!(I16x32::from_i8x64_hi(v).to_array()[..4], [-2, 5, -128, 127]);
+        /// ```
+        #[inline(always)]
+        pub fn from_i8x64_lo(v: crate::simd::I8x64) -> Self {
+            Self::sign_extend_i8(&v.0.as_chunks::<32>().0[0])
+        }
+
+        /// Bytes 32..64 of `v`, sign-extended to `i16`: lane `i` is `v[32 + i] as i16`. See
+        /// [`Self::from_i8x64_lo`].
+        #[inline(always)]
+        pub fn from_i8x64_hi(v: crate::simd::I8x64) -> Self {
+            Self::sign_extend_i8(&v.0.as_chunks::<32>().0[1])
+        }
+
+        /// The 32 bytes of `bytes`, sign-extended to `i16` (`i16x8_extend_{low,high}_i8x16`).
+        #[inline(always)]
+        fn sign_extend_i8(bytes: &[i8; 32]) -> Self {
+            let mut out = [0i16; 32];
+            for q in 0..2 {
+                // SAFETY: the load reads 16 bytes at `bytes[16q..]` (q < 2, 32 bytes); the
+                // stores write 8 lanes each at `out[16q..]` and `out[16q + 8..]`. No alignment needed.
+                unsafe {
+                    let b = v128_load(bytes.as_ptr().add(16 * q) as *const v128);
+                    v128_store(out.as_mut_ptr().add(16 * q) as *mut v128, i16x8_extend_low_i8x16(b));
+                    v128_store(out.as_mut_ptr().add(16 * q + 8) as *mut v128, i16x8_extend_high_i8x16(b));
+                }
+            }
+            Self::from_array(out)
+        }
+
         /// Narrow two 32×i16 vectors to one 64×i8 vector with signed saturation: lanes 0..32
         /// come from `self`, lanes 32..64 from `hi`, each clamped to `-128..=127`.
         ///

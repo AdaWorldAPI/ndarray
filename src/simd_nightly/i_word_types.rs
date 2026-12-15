@@ -988,6 +988,30 @@ impl PartialEq for I64x4 {
 
 // F6 (plan simd-fruits-integration-v1): high-half multiply.
 impl I16x32 {
+    /// Bytes 0..32 of `v`, sign-extended to `i16`: lane `i` is `v[i] as i16`. The signed
+    /// counterpart of `U16x32::from_u8x64_lo`; every `i8`, `-128` included, keeps its value.
+    ///
+    /// ```
+    /// use ndarray::simd::{I16x32, I8x64};
+    /// let mut a = [0i8; 64];
+    /// a[..4].copy_from_slice(&[i8::MIN, -1, 0, i8::MAX]);
+    /// a[32..36].copy_from_slice(&[-2, 5, -128, 127]);
+    /// let v = I8x64::from_array(a);
+    /// assert_eq!(I16x32::from_i8x64_lo(v).to_array()[..4], [-128, -1, 0, 127]);
+    /// assert_eq!(I16x32::from_i8x64_hi(v).to_array()[..4], [-2, 5, -128, 127]);
+    /// ```
+    #[inline(always)]
+    pub fn from_i8x64_lo(v: super::i8_types::I8x64) -> Self {
+        Self(core::simd::i8x32::from_slice(&v.0.as_array()[..32]).cast::<i16>())
+    }
+
+    /// Bytes 32..64 of `v`, sign-extended to `i16`: lane `i` is `v[32 + i] as i16`. See
+    /// [`Self::from_i8x64_lo`].
+    #[inline(always)]
+    pub fn from_i8x64_hi(v: super::i8_types::I8x64) -> Self {
+        Self(core::simd::i8x32::from_slice(&v.0.as_array()[32..]).cast::<i16>())
+    }
+
     /// High 16 bits of the 32-bit signed product, per lane (arithmetic shift).
     #[inline(always)]
     pub fn mul_high(self, rhs: Self) -> Self {
