@@ -62,12 +62,12 @@ use ndarray::simd::{
     ne_u64_to_mask, ne_u8_to_mask, not_nan_f32_to_mask, not_nan_f64_to_mask, presence_nan_mismatches_f32,
     presence_nan_mismatches_f64, sum_i32_at, ternary_match_strided16_to_mask, ternary_match_strided_to_mask,
     ternary_match_u32_to_mask, ternary_match_u32_to_mask_under, ternary_match_u64_to_mask,
-    ternary_match_u64_to_mask_under, ternlog, F32x16, F64x8, I16x32, I32x16, I8x16, KeyRunCarry, MortonDir, U32x16,
+    ternary_match_u64_to_mask_under, ternlog, F32x16, F64x8, I16x32, I32x16, I8x16, I8x64, KeyRunCarry, MortonDir, U32x16,
     U64x8, U8x16,
 };
 
 /// Number of check groups [`run`] executes (for the log line only).
-pub const CHECKS: usize = 26;
+pub const CHECKS: usize = 27;
 
 /// The wasm export: identical to [`run`], `extern "C"` so `run.mjs` can call it.
 #[no_mangle]
@@ -84,7 +84,7 @@ pub fn run() -> u32 {
         check_f64x8_compare, check_i8x16_u8x16_lanes, check_care_match16, check_narrow_ladder,
         check_mul_add_single_rounding, check_fixedpoint_requant, check_nan_presence_bijection,
         check_sql_null_predicates, check_lut9, check_lut_u8, check_position_folds, check_count_set_at,
-        check_ieee_bit_exact,
+        check_ieee_bit_exact, check_widen_i8,
     ];
     for g in groups {
         if let Err(code) = g() {
@@ -2129,6 +2129,46 @@ fn check_narrow_ladder() -> Result<(), u32> {
                 return Err(0x10F2);
             }
         }
+    }
+    Ok(())
+}
+
+// ── 0x16xx: signed i8 -> i16 widen ───────────────────────────────────────────
+
+/// `I16x32::from_i8x64_lo` / `from_i8x64_hi` sign-extend: lane `i` of each half is
+/// `v[i] as i16` / `v[32 + i] as i16`. Every one of the 256 `i8` values reaches every lane
+/// position of both halves, and narrowing the widened halves back is the identity.
+fn check_widen_i8() -> Result<(), u32> {
+    let mut rng = SplitMix64(0x16_0000);
+    let (mut neg, mut nonneg) = (0usize, 0usize);
+    for round in 0..64u32 {
+        // Rounds 0..4 rotate all 256 values through the 64 lanes; later rounds are random.
+        let v: [i8; 64] = core::array::from_fn(|i| {
+            if round < 4 {
+                ((round as usize * 64 + i) as u8) as i8
+            } else {
+                rng.next() as i8
+            }
+        });
+        let x = I8x64::from_array(v);
+        let (lo, hi) = (I16x32::from_i8x64_lo(x).to_array(), I16x32::from_i8x64_hi(x).to_array());
+        for i in 0..32 {
+            if lo[i] != i16::from(v[i]) {
+                return Err(0x1600 + i as u32);
+            }
+            if hi[i] != i16::from(v[32 + i]) {
+                return Err(0x1620 + i as u32);
+            }
+        }
+        if I16x32::from_array(lo).narrow_saturating_i8(I16x32::from_array(hi)).to_array() != v {
+            return Err(0x1640);
+        }
+        neg += v.iter().filter(|&&b| b < 0).count();
+        nonneg += v.iter().filter(|&&b| b >= 0).count();
+    }
+    // Anti-vacuity: a zero-extending widen passes only when no lane is negative.
+    if neg < 64 || nonneg < 64 {
+        return Err(0x16F0);
     }
     Ok(())
 }

@@ -2899,6 +2899,32 @@ pub struct I16x32(pub __m512i);
 impl I16x32 {
     pub const LANES: usize = 32;
 
+    /// Bytes 0..32 of `v`, sign-extended to `i16`: lane `i` is `v[i] as i16`. The signed
+    /// counterpart of `U16x32::from_u8x64_lo`; every `i8`, `-128` included, keeps its value.
+    ///
+    /// ```
+    /// use ndarray::simd::{I16x32, I8x64};
+    /// let mut a = [0i8; 64];
+    /// a[..4].copy_from_slice(&[i8::MIN, -1, 0, i8::MAX]);
+    /// a[32..36].copy_from_slice(&[-2, 5, -128, 127]);
+    /// let v = I8x64::from_array(a);
+    /// assert_eq!(I16x32::from_i8x64_lo(v).to_array()[..4], [-128, -1, 0, 127]);
+    /// assert_eq!(I16x32::from_i8x64_hi(v).to_array()[..4], [-2, 5, -128, 127]);
+    /// ```
+    #[inline(always)]
+    pub fn from_i8x64_lo(v: I8x64) -> Self {
+        // SAFETY: AVX-512BW `vpmovsxbw` on the low 256 bits, as in `U16x32::from_u8x64_lo`.
+        Self(unsafe { _mm512_cvtepi8_epi16(_mm512_castsi512_si256(v.0)) })
+    }
+
+    /// Bytes 32..64 of `v`, sign-extended to `i16`: lane `i` is `v[32 + i] as i16`. See
+    /// [`Self::from_i8x64_lo`].
+    #[inline(always)]
+    pub fn from_i8x64_hi(v: I8x64) -> Self {
+        // SAFETY: AVX-512BW; extract the high 256 bits, then `vpmovsxbw`.
+        Self(unsafe { _mm512_cvtepi8_epi16(_mm512_extracti64x4_epi64(v.0, 1)) })
+    }
+
     /// Narrow two 32×i16 vectors to one 64×i8 vector with signed saturation: lanes 0..32
     /// come from `self`, lanes 32..64 from `hi`, each clamped to `-128..=127`.
     ///
