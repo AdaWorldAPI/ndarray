@@ -28,7 +28,7 @@ use core::ops::{
     Add, AddAssign, BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Mul, Not, Shl, Shr, Sub, SubAssign,
 };
 
-use crate::simd_avx2::{F32x16, I32x16, I8x64, U16x16, U16x32, U32x16, U64x8, U8x32, U8x64};
+use crate::simd_avx2::{F32x16, I16x32, I32x16, I8x64, U16x16, U16x32, U32x16, U64x8, U8x32, U8x64};
 use crate::simd_avx512::{F32x8, I16x16, I8x32};
 
 // ---------------------------------------------------------------------------
@@ -393,6 +393,54 @@ impl U8x64 {
             let (src, dst) = (self.0.as_ptr() as *const __m128i, out.as_mut_ptr() as *mut __m128i);
             for q in 0..4 {
                 _mm_storeu_si128(dst.add(q), _mm_and_si128(_mm_srli_epi16(_mm_loadu_si128(src.add(q)), 4), m));
+            }
+        }
+        Self(out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// I16x32 (array-backed): the signed byte widen
+// ---------------------------------------------------------------------------
+
+impl I16x32 {
+    /// Bytes 0..32 of `v`, sign-extended to `i16`: lane `i` is `v[i] as i16`. The signed
+    /// counterpart of `U16x32::from_u8x64_lo`; every `i8`, `-128` included, keeps its value.
+    ///
+    /// ```
+    /// use ndarray::simd::{I16x32, I8x64};
+    /// let mut a = [0i8; 64];
+    /// a[..4].copy_from_slice(&[i8::MIN, -1, 0, i8::MAX]);
+    /// a[32..36].copy_from_slice(&[-2, 5, -128, 127]);
+    /// let v = I8x64::from_array(a);
+    /// assert_eq!(I16x32::from_i8x64_lo(v).to_array()[..4], [-128, -1, 0, 127]);
+    /// assert_eq!(I16x32::from_i8x64_hi(v).to_array()[..4], [-2, 5, -128, 127]);
+    /// ```
+    #[inline(always)]
+    pub fn from_i8x64_lo(v: I8x64) -> Self {
+        Self::sign_extend_i8(&v.0.as_chunks::<32>().0[0])
+    }
+
+    /// Bytes 32..64 of `v`, sign-extended to `i16`: lane `i` is `v[32 + i] as i16`. See
+    /// [`Self::from_i8x64_lo`].
+    #[inline(always)]
+    pub fn from_i8x64_hi(v: I8x64) -> Self {
+        Self::sign_extend_i8(&v.0.as_chunks::<32>().0[1])
+    }
+
+    /// The 32 bytes of `bytes`, sign-extended to `i16` with SSE4.1 `pmovsxbw`, 8 bytes per
+    /// 128-bit result.
+    #[inline(always)]
+    fn sign_extend_i8(bytes: &[i8; 32]) -> Self {
+        let mut out = [0i16; 32];
+        // SAFETY: SSE4.1 is compiled in (module docs). Each load reads 8 bytes at
+        // `bytes[8q..]` (q < 4, 32 bytes); each store writes 8 lanes at `out[8q..]`.
+        unsafe {
+            let p = bytes.as_ptr();
+            let o = out.as_mut_ptr() as *mut __m128i;
+            for q in 0..4 {
+                let b = _mm_loadl_epi64(p.add(8 * q) as *const __m128i);
+                _mm_storeu_si128(o.add(q), _mm_cvtepi8_epi16(b));
             }
         }
         Self(out)
