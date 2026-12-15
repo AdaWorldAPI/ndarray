@@ -1,3 +1,11 @@
+## 2026-12-15 — PERF: Codec9 exact quotient, u64 integer branch (after #458, #459)
+
+Branch `claude/codec9-u64-quotient-*` (operator ask; the commit missed #459's merge by six minutes).
+- Past the f64 shortcut (|q| >= 2^27), `quantize_exact` uses `NearestRounding9::div_round_u64` when the exponent shift is 0..=40 (`mv << shift` fits u64), and `div_round` on u128 only beyond. Results bit-identical to #458 on 1 Mi values in [2^27, 2^40).
+- Measured, encoder integer branch, 1 Mi values with |q| in [2^27, 2^40), 4 interleaved rounds against #458's build: 17.7–19.0 → 15.4–17.5 ns/value (mean 18.3 → 16.5). A bare u64 copy of the branch runs 11–13; the rest is the encoder's fixed cost (the f64 attempt, the call). Typical data never reaches the branch: 0 of 1 Mi values in [-1, 1) at scale 1/255.
+- No exact half reaches either integer branch: a tie needs `ms * (2k + 1) = mv * 2^(shift + 1)`, so shift <= 22, and then |q| <= 2^23 < 2^27. `div_round_u64`'s tie rule is therefore guarded directly (`div_round_u64_is_div_round`: 200 000 random operands, constructed halves, extremes, both modes); `wide_quotients_round_exactly_on_both_integer_branches` covers 100 000 quotients 2^27..2^61 on both branches.
+- Red checks: truncating in the u64 branch → the wide test and #458's `encode_is_the_nearest_integer_to_the_exact_quotient` red; TiesEven ties-down in `div_round_u64` → `div_round_u64_is_div_round` red (encoder tests stay green, as the bound says they must).
+
 ## 2026-12-15 — TESTS: two independent guards on the exact Codec9 quotient (after #458)
 
 Branch `claude/codec9-exact-quotient` (#459). It first carried its own fix (an all-integer `div_round` quotient, 12.6 vs 7.8 ns/value); #458 landed the same fix with an f64 fast path below 2^27, so #459 now keeps #458's encoder unchanged and adds only tests.
