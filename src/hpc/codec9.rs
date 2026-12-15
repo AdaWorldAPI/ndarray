@@ -55,10 +55,23 @@ use super::codec8::{Calibration, Rounding, TiesAway, TiesEven};
 
 /// Restricts DR512 quantization to nearest rounding, never Floor.
 /// Floor would turn -0.4 into -1 rather than the required +0.
-pub trait NearestRounding9: Rounding {}
+pub trait NearestRounding9: Rounding {
+    /// The same nearest rounding on an `f64`.
+    fn round_f64(x: f64) -> f64;
+}
 
-impl NearestRounding9 for TiesEven {}
-impl NearestRounding9 for TiesAway {}
+impl NearestRounding9 for TiesEven {
+    #[inline(always)]
+    fn round_f64(x: f64) -> f64 {
+        x.round_ties_even()
+    }
+}
+impl NearestRounding9 for TiesAway {
+    #[inline(always)]
+    fn round_f64(x: f64) -> f64 {
+        x.round()
+    }
+}
 
 /// One of the canonical 512 DR512 codewords.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,53 +164,60 @@ pub enum Quantized9 {
     Wide(i64),
 }
 
-/// A finite, non-negative `f32` as `m · 2^e`, with `m < 2^24`.
+/// `x = m * 2^e` with an integer `m < 2^24`, for a finite non-negative `x`.
 #[inline(always)]
-fn significand_exponent(x: f32) -> (u32, i32) {
-    let bits = x.to_bits() & 0x7FFF_FFFF;
-    let (frac, biased) = (bits & 0x7F_FFFF, (bits >> 23) as i32);
-    if biased == 0 {
-        (frac, -149) // subnormal (or zero)
+fn split_f32(x: f32) -> (u128, i32) {
+    let bits = x.to_bits();
+    let (exp, frac) = ((bits >> 23) & 0xff, u128::from(bits & 0x7f_ffff));
+    if exp == 0 {
+        (frac, -149)
     } else {
-        (frac | 0x80_0000, biased - 150)
+        (frac | 0x80_0000, exp as i32 - 150)
     }
 }
 
-/// `|value| / scale` rounded ONCE, by `R`, from the exact quotient.
+/// The exact quotient `value / scale`, rounded ONCE with `R`: its sign and its
+/// magnitude, or `None` when the magnitude does not fit `u128`. `value` is
+/// finite and `scale` positive and finite (both scale forms guarantee it).
 ///
-/// `R::round(value / scale)` rounds twice: the f32 division rounds the
-/// quotient to 24 bits, then `R` rounds that to an integer. The first
-/// rounding can land a quotient that is not a half exactly on one (measured:
-/// a binary16 weight over its f32 per-channel scale is -328.500008 exactly,
-/// the f32 quotient is -328.5, and ties-to-even then gives -328 instead of
-/// -329), or move it across a half. Here both operands become integers,
-/// `|value| = a · 2^p` and `scale = b · 2^q`, and `R::div_round` rounds
-/// `a · 2^(p-q) / b` exactly, the integer rounder `abakus::pm` already uses.
+/// Both operands are f32, so each is `m * 2^e` with `m < 2^24` and the quotient
+/// is the rational `(m_v / m_s) * 2^(e_v - e_s)`, rounded by `R::div_round`.
+/// Dividing in f32 first and rounding the result would round TWICE: an f32
+/// quotient can land exactly on a half the true quotient is not on, and the
+/// tie rule then picks the wrong neighbour (a real weight: the exact quotient
+/// -328.500008 became the f32 tie -328.5, and `TiesEven` gave -328, not -329).
 ///
-/// Saturates at `u128::MAX` for a quotient of 2^76 or more: no caller can
-/// hold it, and both callers only compare it against 255 or 2^63.
-/// `scale` must be finite and positive and `value` finite.
+/// Fast path, still one rounding: below 2^27 the f64 quotient decides the same
+/// integer. Write the quotient as `A / B` with integers `A`, `B` at the common
+/// exponent of the two operands. If it is not a half-integer `h/2`, then
+/// `|A/B - h/2| >= 1/(2B)`, which is at least `2^-25` when `e_v >= e_s`
+/// (`B < 2^24`) and at least `2^-(25+d)` when `e_v = e_s - d` (where the
+/// quotient is below `2^(1-d)`). Both exceed half an f64 ulp of a quotient below
+/// `2^27`, so the f64 division can neither land on a false tie nor cross a true
+/// one; a true tie below `2^27` is exact in f64. Above `2^27` the exact integer
+/// path runs.
 #[inline(always)]
-fn quotient_magnitude<R: NearestRounding9>(value: f32, scale: f32) -> u128 {
-    let ((a, p), (b, q)) = (significand_exponent(value), significand_exponent(scale));
-    if a == 0 {
-        return 0;
+fn quantize_exact<R: NearestRounding9>(value: f32, scale: f32) -> (bool, Option<u128>) {
+    let negative = value.is_sign_negative();
+    let q = f64::from(value) / f64::from(scale);
+    if q.abs() < (1u64 << 27) as f64 {
+        return (negative, Some(R::round_f64(q).abs() as u128));
     }
-    let shift = p - q;
-    if shift >= 0 {
-        // a < 2^24 and b >= 1: past a shift of 100 the quotient is above 2^76.
-        if shift > 100 {
-            return u128::MAX;
-        }
-        R::div_round(u128::from(a) << shift, u128::from(b))
+    let ((mv, ev), (ms, es)) = (split_f32(value.abs()), split_f32(scale));
+    if mv == 0 {
+        return (negative, Some(0));
+    }
+    let shift = ev - es;
+    let magnitude = if shift >= 0 {
+        // `mv << shift` fits u128 while shift <= 103 (mv < 2^24).
+        (shift <= 103).then(|| R::div_round(mv << shift, ms))
+    } else if -shift <= 103 {
+        Some(R::div_round(mv, ms << -shift))
     } else {
-        // The quotient is below 2^24 / 2^-shift; past 103 it is below 2^-79,
-        // never a half (a half needs 2a = b · 2^-shift, so -shift <= 25), so 0.
-        if -shift > 103 {
-            return 0;
-        }
-        R::div_round(u128::from(a), u128::from(b) << -shift)
-    }
+        // The quotient is below 2^24 / 2^103: nearest rounding gives 0.
+        Some(0)
+    };
+    (negative, magnitude)
 }
 
 /// The one checked encoder both scale forms call.
@@ -206,32 +226,29 @@ fn encode_checked_with_scale<R: NearestRounding9>(value: f32, scale: f32) -> Res
     if !value.is_finite() {
         return Err(Codec9Error::NonFinite);
     }
-    let magnitude = quotient_magnitude::<R>(value, scale);
-    if magnitude <= 255 {
-        return encode_with_scale::<R>(value, scale).map(Quantized9::Lane);
-    }
-    // Both rounding modes are symmetric, so the sign applies after rounding.
-    // i64 holds [-2^63, 2^63): magnitude 2^63 only as a negative value.
-    let negative = value.is_sign_negative();
-    match (i64::try_from(magnitude), negative) {
-        (Ok(m), false) => Ok(Quantized9::Wide(m)),
-        (Ok(m), true) => Ok(Quantized9::Wide(-m)),
-        (Err(_), true) if magnitude == 1u128 << 63 => Ok(Quantized9::Wide(i64::MIN)),
+    match quantize_exact::<R>(value, scale) {
+        (negative, Some(m)) if m <= 255 => Ok(Quantized9::Lane(EpiLane9 {
+            magnitude: m as u8,
+            positive: !negative || m == 0,
+        })),
+        // i64 holds [-2^63, 2^63).
+        (true, Some(m)) if m <= 1 << 63 => Ok(Quantized9::Wide((m as i128).wrapping_neg() as i64)),
+        (false, Some(m)) if m < 1 << 63 => Ok(Quantized9::Wide(m as i64)),
         _ => Err(Codec9Error::OutOfRange),
     }
 }
 
-/// The one encoder both scale forms call.
+/// The one encoder both scale forms call. Saturates at magnitude 255.
 #[inline(always)]
 fn encode_with_scale<R: NearestRounding9>(value: f32, scale: f32) -> Result<EpiLane9, Codec9Error> {
     if !value.is_finite() {
         return Err(Codec9Error::NonFinite);
     }
-    let magnitude = quotient_magnitude::<R>(value, scale).min(255) as u8;
+    let (negative, magnitude) = quantize_exact::<R>(value, scale);
+    let magnitude = magnitude.map_or(255, |m| m.min(255)) as u8;
     Ok(EpiLane9 {
         magnitude,
-        // A touched value that rounds to zero is +0, whatever its sign.
-        positive: !value.is_sign_negative() || magnitude == 0,
+        positive: !negative || magnitude == 0,
     })
 }
 
@@ -617,10 +634,198 @@ mod tests {
         assert_eq!(c.decode_batch(&m, &[], &mut out), Err(Codec9Error::LengthMismatch));
     }
 
+    /// FAILS IF: the encoder divides in f32 and then rounds (two roundings).
+    /// A real weight (detector op 143, out 25, in 72) at the scale max|w|/511:
+    /// the exact quotient is -328.500008..., not a tie, so the nearest value is
+    /// -329 under both tie rules; the f32 quotient is exactly -328.5, and
+    /// TiesEven on that false tie gives -328.
+    #[test]
+    fn encode_rounds_the_exact_quotient_once() {
+        let v = f32::from_bits(0xbd7d_2000); // -0.061798095703125
+        let s = f32::from_bits(0x3945_42a1); // 1.881220523500815e-4
+        assert_eq!(v / s, -328.5, "the f32 quotient is a false tie (the hazard this test pins)");
+        let even = Codec9Runtime::<TiesEven>::new(s).unwrap();
+        let away = Codec9Runtime::<TiesAway>::new(s).unwrap();
+        assert_eq!(even.encode_touched_checked(v), Ok(Quantized9::Wide(-329)));
+        assert_eq!(away.encode_touched_checked(v), Ok(Quantized9::Wide(-329)));
+        // Same weight on the lane path: scale doubled puts the exact quotient at
+        // -164.250004, inside the lane range.
+        let lane = Codec9Runtime::<TiesEven>::new(2.0 * s)
+            .unwrap()
+            .encode_touched(v)
+            .unwrap();
+        assert_eq!(lane.value(), Some(-164));
+        // A genuine tie is still decided by the tie rule: 2.5 at scale 1.
+        assert_eq!(Even::encode_touched(2.5).unwrap().value(), Some(2));
+        assert_eq!(Away::encode_touched(2.5).unwrap().value(), Some(3));
+        assert_eq!(Even::encode_touched(-0.5).unwrap().codeword(), 0x100, "-0.5 ties to even 0, which is +0");
+        assert_eq!(Away::encode_touched(-0.5).unwrap().codeword(), 0x001, "-0.5 ties away to -1");
+    }
+
+    /// m * 2^e for a finite non-negative f32, m < 2^24 (test-side decomposition).
+    fn split(x: f32) -> (i128, i32) {
+        let b = x.to_bits();
+        let (exp, frac) = ((b >> 23) & 0xff, i128::from(b & 0x7f_ffff));
+        if exp == 0 {
+            (frac, -149)
+        } else {
+            (frac | 0x80_0000, exp as i32 - 150)
+        }
+    }
+
+    /// Independent check that `k` is the nearest integer to v / s with the tie
+    /// rule of `even`: 2 |v - k s| <= s, by exact integer cross-multiplication
+    /// at a common exponent (no division, no `div_round`).
+    fn is_nearest(v: f32, s: f32, k: i64, even: bool) -> bool {
+        let ((mv, ev), (ms, es)) = (split(v.abs()), split(s));
+        let mv = if v < 0.0 { -mv } else { mv };
+        let lo = ev.min(es);
+        let (vi, si) = (mv << (ev - lo), ms << (es - lo));
+        let r = vi - i128::from(k) * si; // v - k s, scaled by 2^-lo
+        match (2 * r.abs()).cmp(&si) {
+            core::cmp::Ordering::Less => true,
+            core::cmp::Ordering::Greater => false,
+            // a tie: TiesEven takes the even neighbour; TiesAway the one farther
+            // from zero, i.e. |k| > |v / s|, i.e. the remainder's sign opposes k's
+            core::cmp::Ordering::Equal => {
+                if even {
+                    k % 2 == 0
+                } else {
+                    r.signum() == -i128::from(k.signum())
+                }
+            }
+        }
+    }
+
+    /// FAILS IF: any encode is not the single rounding of the exact quotient.
+    /// 200 000 random (value, scale) pairs, quotients up to ~2^20 and, for every
+    /// 4th pair, ~2^28..2^40 (the exact integer path), both tie rules, checked
+    /// against `is_nearest`. Anti-vacuity: some pairs must hit the lane range,
+    /// the wide range and the path past 2^27, and the f32 quotient must disagree
+    /// with the exact one on some pairs (the hazard is exercised, not assumed).
+    #[test]
+    fn encode_is_the_nearest_integer_to_the_exact_quotient() {
+        let mut st = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            st
+        };
+        let (mut lanes, mut wides, mut f32_wrong, mut big) = (0usize, 0usize, 0usize, 0usize);
+        for i in 0..200_000 {
+            // scales ~3e-5 .. ~0.5; every 4th pair has a quotient ~2^28..2^40,
+            // which takes the exact integer path past 2^27
+            let s = f32::from_bits(0x3800_0000 + (next() as u32 % 0x0800_0000));
+            let range = if i % 4 == 0 {
+                1u64 << (28 + next() % 13)
+            } else {
+                1 << 21
+            };
+            let q = (next() % range) as f32 - (range / 2) as f32 + (next() % 1000) as f32 / 1000.0;
+            let v = q * s;
+            big += usize::from((v / s).abs() >= (1u64 << 27) as f32);
+            if !v.is_finite() {
+                continue;
+            }
+            for even in [true, false] {
+                let got = if even {
+                    Codec9Runtime::<TiesEven>::new(s)
+                        .unwrap()
+                        .encode_touched_checked(v)
+                } else {
+                    Codec9Runtime::<TiesAway>::new(s)
+                        .unwrap()
+                        .encode_touched_checked(v)
+                };
+                let k = match got.unwrap() {
+                    Quantized9::Lane(l) => {
+                        lanes += 1;
+                        i64::from(l.value().unwrap())
+                    }
+                    Quantized9::Wide(w) => {
+                        wides += 1;
+                        w
+                    }
+                };
+                assert!(is_nearest(v, s, k, even), "v={v:e} s={s:e} k={k} even={even}");
+                let f32_k = if even {
+                    (v / s).round_ties_even()
+                } else {
+                    (v / s).round()
+                } as i64;
+                f32_wrong += usize::from(f32_k != k);
+            }
+        }
+        assert!(lanes > 0 && wides > 0 && big > 0, "lanes {lanes}, wides {wides}, past 2^27 {big}");
+        assert!(f32_wrong > 0, "the f32-division hazard never occurred; the test does not exercise it");
+    }
+
+    /// FAILS IF: the f64 shortcut is taken past 2^27, where it is no longer
+    /// exact. Constructed false ties: scale s = (2^24 - 1) * 2^-24 (odd mantissa
+    /// m_s), value v = m_v * 2^(k - 24) with 2^(k+1) m_v = h m_s + d, d = +-1, h
+    /// odd, so the exact quotient is h/2 + d/(2 m_s). For k = 1..60 it asserts
+    /// that no such near-half becomes an f64 false tie below 2^27 (the shortcut's
+    /// proof), and that the encoder rounds every one that does (past 2^27)
+    /// to the exact nearest integer; at least 4 must occur.
+    #[test]
+    fn encode_is_exact_past_the_f64_shortcut() {
+        let ms: i128 = (1 << 24) - 1;
+        let s = f32::from_bits(0x3f7f_ffff); // (2^24 - 1) * 2^-24
+        assert_eq!(split(s), (ms, -24));
+        let pow = |b: i128, mut e: u64| {
+            let (mut r, mut b) = (1i128, b % ms);
+            while e > 0 {
+                if e & 1 == 1 {
+                    r = r * b % ms;
+                }
+                b = b * b % ms;
+                e >>= 1;
+            }
+            r
+        };
+        let mut checked = 0;
+        for (k, d) in (1u32..=60).flat_map(|k| [(k, 1i128), (k, -1)]) {
+            // m_v = d * (2^(k+1))^-1 mod m_s (m_s odd, so 2 is invertible; Euler: phi(2^24 - 1) = 8 294 400)
+            let inv = pow(2, u64::from(k + 1) * (8_294_400 - 1));
+            assert_eq!((inv << (k + 1)) % ms, 1, "inverse of 2^(k+1) mod m_s");
+            let mv = (d * inv).rem_euclid(ms);
+            let num = (mv << (k + 1)) - d;
+            assert_eq!(num % ms, 0);
+            let h = num / ms;
+            let v = (mv as f32) * 2f32.powi(k as i32 - 24);
+            // the shortcut's proof: below 2^27 no false tie can occur
+            let false_tie = mv != 0 && h % 2 != 0 && f64::from(v) / f64::from(s) == h as f64 / 2.0;
+            assert!(!(false_tie && h.abs() < 1 << 28), "false tie below 2^27 at k={k} d={d} h={h}");
+            // keep only true near-halves whose f64 quotient IS the false tie h/2
+            if h % 2 == 0 || mv == 0 || f64::from(v) / f64::from(s) != h as f64 / 2.0 || h.abs() >= 1 << 63 {
+                continue;
+            }
+            for even in [true, false] {
+                let got = if even {
+                    Codec9Runtime::<TiesEven>::new(s)
+                        .unwrap()
+                        .encode_touched_checked(v)
+                } else {
+                    Codec9Runtime::<TiesAway>::new(s)
+                        .unwrap()
+                        .encode_touched_checked(v)
+                };
+                let Ok(Quantized9::Wide(w)) = got else {
+                    panic!("{got:?}")
+                };
+                assert!(is_nearest(v, s, w, even), "d={d} even={even} got {w}, h={h}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 4, "only {checked} constructed false ties: the shortcut's failure mode is not exercised");
+    }
+
     /// The case that was measured: a binary16 weight (op 143 of the face
     /// detector) over its f32 per-channel scale max|w|/511. The exact quotient
     /// is -328.500008..., the f32 quotient is -328.5, and the old encoder
     /// rounded that manufactured tie to -328. One rounding gives -329.
+    /// (Kept beside #458's tests as a second, independent guard.)
     #[test]
     fn a_quotient_just_past_a_half_is_not_rounded_as_a_tie() {
         let w = f32::from_bits(0xbd7d_2000); // -0.061798095703125

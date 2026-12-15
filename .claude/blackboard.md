@@ -1,14 +1,16 @@
-## 2026-12-15 — RESULT: Codec9 encode rounds the exact quotient once (EXO-631)
+## 2026-12-15 — TESTS: two independent guards on the exact Codec9 quotient (after #458)
 
-Branch `claude/codec9-exact-quotient`.
-- **Defect.** `encode_with_scale` and `encode_checked_with_scale` computed `R::round(value / scale)`, which rounds twice: the f32 division rounds the quotient to 24 bits, then `R` rounds it to an integer.
-- **How it was found.** The face-detector op-143 PmMac probe, through lance-graph's `pm_conv2`. Weight `0xbd7d2000` over its per-channel scale `0x394542a1` (max|w|/511) has the exact quotient -328.500008. The f32 quotient is -328.5, and TiesEven gave -328 instead of -329. 1754-3906 accumulators of 399,360 differed from an f64 reference; the task metrics agreed to 4 decimals.
-- **Fix.** `quotient_magnitude::<R>` splits both f32 into significand · 2^exponent and rounds `a · 2^(p-q) / b` with `R::div_round`, the integer rounder `abakus::pm` already uses. The sign is applied after rounding, which is exact because both nearest modes are symmetric. A touched zero is still +0; ±2^63 behaves as before.
-- **Tests.** `hpc::codec9` 16/16. The full lib run with `--no-default-features --features std` passes 2650. Clippy is clean.
-- **Red checks.** With the f32 division put back, `a_quotient_just_past_a_half_is_not_rounded_as_a_tie` and `checked_encode_rounds_the_exact_quotient_once` both fail. The second compares against an independent exact-rational reference on 200k constructed near-ties, exact ties included.
-- **Cost.** 1 Mi values, scale 1/255, `encode_touched_batch`: 12.6 ns/value, against 7.8 for the old f32 division (u128 division per lane). One machine, release, best of 7.
-- **Not changed: Codec8.** `encode_one` has the same `R::round(v / SCALE)`, but there it is the contract: Codec8 is held bit-for-bit to TFLite's and ONNX's f32 quantizers (`tflite_act_matches_quantize_f32_to_i8_bit_for_bit`).
-- **Loose end.** A u64 fast path when the shifted operands fit 64 bits would recover most of the cost. Unmeasured.
+Branch `claude/codec9-exact-quotient` (#459). It first carried its own fix (an all-integer `div_round` quotient, 12.6 vs 7.8 ns/value); #458 landed the same fix with an f64 fast path below 2^27, so #459 now keeps #458's encoder unchanged and adds only tests.
+- `a_quotient_just_past_a_half_is_not_rounded_as_a_tie`: the measured weight `0xbd7d2000` over `0x394542a1` encodes to -329 in both tie modes; exact ties (-82.125 / 0.25 = -328.5) still follow TiesEven / TiesAway.
+- `checked_encode_rounds_the_exact_quotient_once`: 200 000 constructed near-ties f32((k + 1/2) * s), exact ties included, against an independent exact-rational reference (`2 * num` vs `(2k + 1) * den`); can-fire asserted (the f32 quotient disagrees on part of the corpus). Red on the old f32 encoder, green on #458's.
+- Also restores the `ADD_MUL` entry heading below, which the #458 entry's edit dropped.
+
+## 2026-12-15 — FIX: Codec9 encode rounds the exact quotient once (no f32 double rounding)
+
+Branch `claude/codec9-exact-single-rounding`. Found in lance-graph's face-bundle probes (EXO-631): `encode_with_scale` / `encode_checked_with_scale` computed `R::round(value / scale)` in f32, i.e. two roundings. An f32 quotient can land exactly on a half the true quotient is not on: a real weight (MediaPipe detector op 143, out 25, in 72, scale max|w|/511) has exact quotient -328.500008 and f32 quotient -328.5, so `TiesEven` gave -328 instead of -329; at W10 that moved 1754–3906 accumulators in one channel.
+- Fix: `quantize_exact::<R>` rounds the exact rational once. Below 2^27 the f64 quotient (`NearestRounding9::round_f64`, new trait method; the trait is sealed via `Rounding`) provably decides the same integer (doc comment carries the bound); past 2^27 the exact integer path `Rounding::div_round` on the f32 mantissas runs. Both encoders (lane, checked) and the batch form go through it. Behaviour is unchanged except where the old result was a double-rounding error.
+- Tests (codec9 lib 17/17; add_pm 12, mul_pm 11, add_mul_pm 17; doctests; clippy -D warnings): the real-weight regression; 200 000 random pairs (both tie rules, quotients to 2^40) checked by an independent integer nearest-test; constructed false ties past 2^27. Before the fix the regression and the sweep fail. Disables: floor instead of `div_round` on the exact path → red; f64 path for every quotient → red (constructed ties); exact path everywhere → green (the paths agree).
+- Not changed: Codec8 encodes the same way (`value / scale` in f32 then round); same hazard, out of scope here.
 
 ## 2026-12-05 — RESULT: ADD_MUL (EXO-535, after #445)
 
