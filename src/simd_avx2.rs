@@ -3349,6 +3349,35 @@ impl U8x64 {
     }
 }
 
+/// One 256-bit step of [`I32x16::dot4_u8_i8_add`]: `acc` plus, per i32 lane,
+/// the sum of the four products of unsigned bytes of `a` and signed bytes of
+/// `b`. With `avxvnni` compiled in this is one `vpdpbusd ymm`; without it,
+/// even and odd bytes are widened into separate 16-bit lanes (zero-extended
+/// for `a`, sign-extended for `b`) so `vpmaddwd` sums exact products into the
+/// i32 lanes (even lanes give bytes 4j and 4j+2, odd lanes 4j+1 and 4j+3).
+/// Both are exact for every `u8` and `i8`; only the final addition wraps.
+/// `low` is `_mm256_set1_epi16(0x00FF)`, unused on the VNNI arm.
+///
+/// # Safety
+/// Register-only; needs the AVX2 (and, on the VNNI arm, the `avxvnni`) this
+/// file is compiled with.
+#[cfg(not(all(target_feature = "avx", not(target_feature = "avx2"))))]
+#[inline(always)]
+unsafe fn dot4_u8_i8_ymm(acc: __m256i, a: __m256i, b: __m256i, low: __m256i) -> __m256i {
+    #[cfg(target_feature = "avxvnni")]
+    {
+        let _ = low;
+        _mm256_dpbusd_avx_epi32(acc, a, b)
+    }
+    #[cfg(not(target_feature = "avxvnni"))]
+    {
+        let b_even = _mm256_srai_epi16(_mm256_slli_epi16(b, 8), 8);
+        let even = _mm256_madd_epi16(_mm256_and_si256(a, low), b_even);
+        let odd = _mm256_madd_epi16(_mm256_srli_epi16(a, 8), _mm256_srai_epi16(b, 8));
+        _mm256_add_epi32(acc, _mm256_add_epi32(even, odd))
+    }
+}
+
 #[cfg(not(all(target_feature = "avx", not(target_feature = "avx2"))))]
 impl I32x16 {
     /// Adds four-byte dot products to each 32-bit lane: lane `j` gains
@@ -3382,10 +3411,7 @@ impl I32x16 {
             let po = out.as_mut_ptr() as *mut __m256i;
             for h in 0..2 {
                 let (av, bv) = (_mm256_loadu_si256(pa.add(h)), _mm256_loadu_si256(pb.add(h)));
-                let b_even = _mm256_srai_epi16(_mm256_slli_epi16(bv, 8), 8);
-                let even = _mm256_madd_epi16(_mm256_and_si256(av, low), b_even);
-                let odd = _mm256_madd_epi16(_mm256_srli_epi16(av, 8), _mm256_srai_epi16(bv, 8));
-                let acc = _mm256_add_epi32(_mm256_loadu_si256(po.add(h)), _mm256_add_epi32(even, odd));
+                let acc = dot4_u8_i8_ymm(_mm256_loadu_si256(po.add(h)), av, bv, low);
                 _mm256_storeu_si256(po.add(h), acc);
             }
         }
@@ -3442,10 +3468,7 @@ impl I32x16 {
                 let m = _mm256_cmpeq_epi8(_mm256_and_si256(spread, bit), bit);
                 let av = _mm256_and_si256(_mm256_loadu_si256(pa.add(h)), m);
                 let bv = _mm256_loadu_si256(pb.add(h));
-                let b_even = _mm256_srai_epi16(_mm256_slli_epi16(bv, 8), 8);
-                let even = _mm256_madd_epi16(_mm256_and_si256(av, low), b_even);
-                let odd = _mm256_madd_epi16(_mm256_srli_epi16(av, 8), _mm256_srai_epi16(bv, 8));
-                let acc = _mm256_add_epi32(_mm256_loadu_si256(po.add(h)), _mm256_add_epi32(even, odd));
+                let acc = dot4_u8_i8_ymm(_mm256_loadu_si256(po.add(h)), av, bv, low);
                 _mm256_storeu_si256(po.add(h), acc);
             }
         }
