@@ -236,7 +236,7 @@ pub use crate::simd_avx512::{BF16x16, BF16x8};
 #[cfg(all(
     target_arch = "x86_64",
     not(target_feature = "avx512f"),
-    not(not(target_feature = "avx")),
+    target_feature = "avx",
     not(feature = "nightly-simd")
 ))]
 pub use crate::simd_avx512::{
@@ -247,7 +247,7 @@ pub use crate::simd_avx512::{
 #[cfg(all(
     target_arch = "x86_64",
     not(target_feature = "avx512f"),
-    not(not(target_feature = "avx")),
+    target_feature = "avx",
     not(feature = "nightly-simd")
 ))]
 pub use crate::simd_avx2::{
@@ -261,11 +261,7 @@ pub use crate::simd_avx2::{
 // AVX2 ops, and on AVX-512 builds it's the half-register companion to
 // U8x64. Lives in simd_avx2.rs (single source of truth) and is re-exported
 // from both tier branches.
-#[cfg(all(
-    target_arch = "x86_64",
-    not(not(target_feature = "avx")),
-    not(feature = "nightly-simd")
-))]
+#[cfg(all(target_arch = "x86_64", target_feature = "avx", not(feature = "nightly-simd")))]
 pub use crate::simd_avx2::{u8x32, U8x32};
 
 // ============================================================================
@@ -278,10 +274,7 @@ pub use crate::simd_avx2::{u8x32, U8x32};
 // change. Extracted from this file in Phase 4 of the integration plan
 // (1271 LoC of macro expansions out of the dispatcher).
 #[cfg(all(
-    any(
-        not(target_arch = "x86_64"),
-        not(target_feature = "avx")
-    ),
+    any(not(target_arch = "x86_64"), not(target_feature = "avx")),
     not(feature = "nightly-simd")
 ))]
 #[path = "simd_scalar.rs"]
@@ -1318,11 +1311,7 @@ mod tests {
     /// each checked lane-by-lane against a scalar reference on asymmetric
     /// data. They run on the AVX2, AVX-512 and AVX-without-AVX2 realizations;
     /// a swapped operand, swapped 128-bit halves or a wrong intrinsic fails.
-    #[cfg(all(
-        feature = "std",
-        target_arch = "x86_64",
-        not(not(target_feature = "avx"))
-    ))]
+    #[cfg(all(feature = "std", target_arch = "x86_64", target_feature = "avx"))]
     #[test]
     fn x86_256bit_integer_methods_match_scalar() {
         use crate::simd_avx2::{U16x16, U8x32};
@@ -1375,10 +1364,7 @@ mod tests {
     /// (`255 * 127 * 2 > i16::MAX` after the `^ 0x80` bias), an unfolded i32
     /// accumulator wraps on long inputs, and a shorter `b` was read past its
     /// end. On the AVX-without-AVX2 arm the same name is `simd_avx::dot_i8`.
-    #[cfg(all(
-        target_arch = "x86_64",
-        not(not(target_feature = "avx"))
-    ))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx"))]
     #[test]
     fn simd_avx2_dot_i8_is_exact() {
         use crate::simd_avx2::dot_i8 as dot;
