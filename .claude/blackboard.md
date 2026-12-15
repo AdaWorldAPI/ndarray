@@ -1,4 +1,9 @@
-## 2026-12-05 — RESULT: ADD_MUL (EXO-535, after #445)
+## 2026-12-15 — FIX: Codec9 encode rounds the exact quotient once (no f32 double rounding)
+
+Branch `claude/codec9-exact-single-rounding`. Found in lance-graph's face-bundle probes (EXO-631): `encode_with_scale` / `encode_checked_with_scale` computed `R::round(value / scale)` in f32, i.e. two roundings. An f32 quotient can land exactly on a half the true quotient is not on: a real weight (MediaPipe detector op 143, out 25, in 72, scale max|w|/511) has exact quotient -328.500008 and f32 quotient -328.5, so `TiesEven` gave -328 instead of -329; at W10 that moved 1754–3906 accumulators in one channel.
+- Fix: `quantize_exact::<R>` rounds the exact rational once. Below 2^27 the f64 quotient (`NearestRounding9::round_f64`, new trait method; the trait is sealed via `Rounding`) provably decides the same integer (doc comment carries the bound); past 2^27 the exact integer path `Rounding::div_round` on the f32 mantissas runs. Both encoders (lane, checked) and the batch form go through it. Behaviour is unchanged except where the old result was a double-rounding error.
+- Tests (codec9 lib 17/17; add_pm 12, mul_pm 11, add_mul_pm 17; doctests; clippy -D warnings): the real-weight regression; 200 000 random pairs (both tie rules, quotients to 2^40) checked by an independent integer nearest-test; constructed false ties past 2^27. Before the fix the regression and the sweep fail. Disables: floor instead of `div_round` on the exact path → red; f64 path for every quotient → red (constructed ties); exact path everywhere → green (the paths agree).
+- Not changed: Codec8 encodes the same way (`value / scale` in f32 then round); same hazard, out of scope here.
 
 Element-wise exact MAC: `abakus::pm::{PmMac, PmMacWide, PmMacSum, MAC_STEPS}`, plus `PmDivisor`. The
 widening is three same-width reinterprets in src/simd.rs (ReinterpretBits pattern, no backend file);
