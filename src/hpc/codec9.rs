@@ -58,6 +58,9 @@ use super::codec8::{Calibration, Rounding, TiesAway, TiesEven};
 pub trait NearestRounding9: Rounding {
     /// The same nearest rounding on an `f64`.
     fn round_f64(x: f64) -> f64;
+    /// [`Rounding::div_round`] on `u64` operands, for `d > 0`: the same rule,
+    /// without the `u128` division.
+    fn div_round_u64(n: u64, d: u64) -> u64;
 }
 
 impl NearestRounding9 for TiesEven {
@@ -65,11 +68,30 @@ impl NearestRounding9 for TiesEven {
     fn round_f64(x: f64) -> f64 {
         x.round_ties_even()
     }
+    #[inline(always)]
+    fn div_round_u64(n: u64, d: u64) -> u64 {
+        let (q, r) = (n / d, n % d);
+        // `r` against `d - r` is `2 * r` against `d` without the overflow.
+        match r.cmp(&(d - r)) {
+            core::cmp::Ordering::Less => q,
+            core::cmp::Ordering::Greater => q + 1,
+            core::cmp::Ordering::Equal => q + (q & 1),
+        }
+    }
 }
 impl NearestRounding9 for TiesAway {
     #[inline(always)]
     fn round_f64(x: f64) -> f64 {
         x.round()
+    }
+    #[inline(always)]
+    fn div_round_u64(n: u64, d: u64) -> u64 {
+        let (q, r) = (n / d, n % d);
+        if r >= d - r {
+            q + 1
+        } else {
+            q
+        }
     }
 }
 
@@ -208,7 +230,16 @@ fn quantize_exact<R: NearestRounding9>(value: f32, scale: f32) -> (bool, Option<
         return (negative, Some(0));
     }
     let shift = ev - es;
-    let magnitude = if shift >= 0 {
+    let magnitude = if (0..=40).contains(&shift) {
+        // `mv << shift` fits u64 while shift <= 40 (mv < 2^24): the same
+        // exact rounding without a u128 division. This branch only runs for
+        // |q| >= 2^27, so shift >= 4 here; it covers quotients below 2^64.
+        // No exact half reaches it (nor the u128 branch): a tie needs
+        // ms * (2k + 1) = mv * 2^(shift + 1), so shift <= 22 (ms < 2^24), and
+        // then |q| <= 2^24 * 2^shift / 2^(shift + 1) = 2^23. The tie rule of
+        // `div_round_u64` is guarded by `div_round_u64_is_div_round` instead.
+        Some(u128::from(R::div_round_u64((mv as u64) << shift, ms as u64)))
+    } else if shift >= 0 {
         // `mv << shift` fits u128 while shift <= 103 (mv < 2^24).
         (shift <= 103).then(|| R::div_round(mv << shift, ms))
     } else if -shift <= 103 {
@@ -929,6 +960,92 @@ mod tests {
         assert!(cases > 190_000, "{cases}");
         assert!(exact_ties > 0, "the corpus holds exact ties too: {exact_ties}");
         assert!(f32_wrong > 0, "can-fire: the old f32 quotient disagrees somewhere ({f32_wrong})");
+    }
+
+    /// `div_round_u64` is `Rounding::div_round` on u64: random operands,
+    /// constructed exact halves, and the extremes, in both modes.
+    #[test]
+    fn div_round_u64_is_div_round() {
+        let mut s = 0x6A09_E667_F3BC_C909u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let mut halves = 0usize;
+        for i in 0..200_000u32 {
+            let r = next();
+            let d = (r >> (i % 48)).max(1) | u64::from(i % 3 == 0); // mixed magnitudes
+            let n = match i % 4 {
+                0 => next(),
+                1 => next() >> (r % 64),
+                // an exact half: n / d = k + 1/2 needs d even
+                2 if d % 2 == 0 && d < 1 << 40 => {
+                    halves += 1;
+                    (next() % (1 << 20)) * d + d / 2
+                }
+                _ => next() % d.saturating_mul(3).max(1),
+            };
+            let (n128, d128) = (u128::from(n), u128::from(d));
+            assert_eq!(u128::from(TiesEven::div_round_u64(n, d)), TiesEven::div_round(n128, d128), "even {n}/{d}");
+            assert_eq!(u128::from(TiesAway::div_round_u64(n, d)), TiesAway::div_round(n128, d128), "away {n}/{d}");
+        }
+        assert!(halves > 1000, "exact halves exercised: {halves}");
+        for (n, d) in [(u64::MAX, u64::MAX), (u64::MAX - 1, u64::MAX), (1, u64::MAX), (u64::MAX, 1), (u64::MAX, 2)] {
+            let (n128, d128) = (u128::from(n), u128::from(d));
+            assert_eq!(u128::from(TiesEven::div_round_u64(n, d)), TiesEven::div_round(n128, d128), "even {n}/{d}");
+            assert_eq!(u128::from(TiesAway::div_round_u64(n, d)), TiesAway::div_round(n128, d128), "away {n}/{d}");
+        }
+    }
+
+    /// Quotients past the f64 shortcut, 2^27 up to 2^62: exponent shifts of
+    /// 4..=40 take the u64 branch, larger ones the u128 branch. Every one must
+    /// round as the exact quotient says; both branches must be exercised.
+    #[test]
+    fn wide_quotients_round_exactly_on_both_integer_branches() {
+        let mut s = 0xBB67_AE85_84CA_A73Bu64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let (mut u64_branch, mut u128_branch) = (0usize, 0usize);
+        for _ in 0..100_000 {
+            let r = next();
+            let scale = f32::from_bits(0x2000_0000 + (r as u32 & 0x1FFF_FFFF)); // ~1e-19 .. ~1e-1
+            let e = 27 + (r >> 32) % 35; // quotient ~2^27 .. 2^61
+            let k = ((r >> 40) & 0xFFFF) as f64 + 0.5; // aim at halves
+            let value = ((1u64 << e) as f64 * (1.0 + k / 65536.0) * f64::from(scale)) as f32;
+            let value = if r >> 63 == 1 { -value } else { value };
+            if !value.is_finite() || (f64::from(value) / f64::from(scale)).abs() < (1u64 << 27) as f64 {
+                continue;
+            }
+            let shift = ((value.to_bits() >> 23) & 0xff) as i32 - ((scale.to_bits() >> 23) & 0xff) as i32;
+            if shift <= 40 {
+                u64_branch += 1;
+            } else {
+                u128_branch += 1;
+            }
+            for away in [false, true] {
+                let want = reference_round(value, scale, away);
+                let got = if away {
+                    Codec9Runtime::<TiesAway>::new(scale)
+                        .unwrap()
+                        .encode_touched_checked(value)
+                } else {
+                    Codec9Runtime::<TiesEven>::new(scale)
+                        .unwrap()
+                        .encode_touched_checked(value)
+                };
+                match got.unwrap() {
+                    Quantized9::Wide(w) => assert_eq!(i128::from(w), want, "{value:e} / {scale:e} away={away}"),
+                    Quantized9::Lane(_) => panic!("|q| >= 2^27 cannot be a lane"),
+                }
+            }
+        }
+        assert!(u64_branch > 10_000 && u128_branch > 10_000, "u64 {u64_branch}, u128 {u128_branch}");
     }
 
     #[test]
