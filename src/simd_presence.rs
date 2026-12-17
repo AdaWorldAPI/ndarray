@@ -26,8 +26,10 @@
 //!   read already loads.
 //! - [`live_tiles`]: the tiles of a plane that hold any set bit. Over a
 //!   presence plane it is the set of tiles worth visiting on read. Over a
-//!   CHANGE plane (old XOR new, values or presence) it is a writer's write
-//!   set: a tile whose last present row was cleared has changed and must
+//!   CHANGE plane it is a writer's write set. A row has changed when its
+//!   value changed OR its presence changed: presence XOR alone misses a
+//!   present row whose value changed. A tile whose last present row was
+//!   cleared has changed too and must
 //!   still be written, with its all-zero presence, or a restore that keeps
 //!   the last written entry would keep its old values. Never use the
 //!   presence plane alone as a write set.
