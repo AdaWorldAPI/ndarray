@@ -24,9 +24,15 @@
 //!   a 16-byte ternary pattern, so one strided pass tests the field and its
 //!   presence together. The presence byte rides in the cache line the field
 //!   read already loads.
-//! - [`live_tiles`]: the tiles of a presence plane that hold any live row. On
-//!   write it is the whitelist of tiles a writer lands (a tile with no live
-//!   row produces no write); on read it is the set of tiles worth visiting.
+//! - [`live_tiles`]: the tiles of a plane that hold any set bit. Over a
+//!   presence plane it is the set of tiles worth visiting on read. Over a
+//!   CHANGE plane it is a writer's write set. A row has changed when its
+//!   value changed OR its presence changed: presence XOR alone misses a
+//!   present row whose value changed. A tile whose last present row was
+//!   cleared has changed too and must
+//!   still be written, with its all-zero presence, or a restore that keeps
+//!   the last written entry would keep its old values. Never use the
+//!   presence plane alone as a write set.
 //!
 //! Like [`crate::simd_masking_ops`] and [`crate::simd_stride`], this module
 //! names no ISA and owns no backend: every compare is delegated to the
@@ -43,9 +49,13 @@
 //! - **mask-risc** executes it: `MaskOp::Pred { under: Some(plane) }`, over a
 //!   contiguous lane or a `LaneRef::Strided` record view.
 //! - **DR** (`lance-graph-dt64`) borrows each lane together with its presence
-//!   plane under one check (`LaneBinding::borrow_all_present`), and lands a
-//!   changed tile's values and its presence in one advance; [`live_tiles`] is
-//!   that advance's tile whitelist.
+//!   plane under one check (`LaneBinding::borrow_all_present`), and lands
+//!   every changed tile's values and presence in one advance; [`live_tiles`]
+//!   over the change plane is that advance's write set.
+//!
+//! A plane that is polarity rather than presence (a Codec9 lane: `P = 0`
+//! with a nonzero magnitude is a present negative value) is never a gate on
+//! its own; present there is `P ∨ M ≠ 0`.
 //!
 //! # Examples
 //!
@@ -76,7 +86,7 @@
 //! ternary_match_strided16_to_mask(&rows, 0, 32, 4, &pattern, &care, &mut one_pass);
 //! assert_eq!(one_pass, kept);
 //!
-//! // The plane's live 64-row tiles: the only tiles a writer lands.
+//! // The plane's live 64-row tiles: the tiles worth visiting on read.
 //! assert_eq!(live_tiles(&[0, 5, 0, 0], 1).collect::<Vec<_>>(), [1]);
 //! ```
 
