@@ -1,3 +1,11 @@
+## 2026-12-17 — FEAT: PRESENCE STRIDE patterns (`simd_presence`, EXO-489 DTR-CC-040)
+
+Branch `claude/presence-stride-1797537000`. Operator ask: make "lane read with the presence plane that qualifies it, one AND in the same pass, no position list" a canonical pattern beside `simd_stride`, consumed by lance-graph's Quack, mask-risc and DR (`borrow_all_present`, `advance_lanes`), within lance-graph #2160 / #2332 / #2345.
+- New `src/simd_presence.rs`, re-exported through `ndarray::simd`: `eq_u32_strided_to_mask_under`, `ternary_match_strided_to_mask_under`, `ternary_match_strided16_to_mask_under` (the gated twins the strided readers lacked; lance-graph capstone point 4), `presence_in_record` (a flag inside the record folded into a 16-byte ternary pattern) and `live_tiles` (live DR64/DR256 tiles of a plane, lazy).
+- No new kernel: each live 64-row word delegates to the existing ungated strided reader for that word, then ANDs the gate; dead words are skipped. No ISA, no allocation. Bounds are checked up front for every record, read or skipped.
+- Tests 7/7 (gated == ungated AND gate over strides 16..512, partial words, four gate densities; dead words not read; surplus words zeroed; bounds cover dead words; presence-in-record == field AND plane, wrong bit disagrees; live_tiles exact); doctests 6/6; clippy -D warnings; facet-stride guard clean. Disable: drop the final `&= gate` → 3 tests red.
+- Motivation, measured in lance-graph scratch witness W-STR (64 Ki 512-byte records): strided read + gate costs 10–13 ns/row at 1 %, 50 % and 99 % presence alike, because the ungated reader reads every record; presence inside the record cost nothing extra. Not yet measured: the gated readers' timing.
+
 ## 2026-12-15 — PERF: Codec9 exact quotient, u64 integer branch (after #458, #459)
 
 Branch `claude/codec9-u64-quotient-*` (operator ask; the commit missed #459's merge by six minutes).

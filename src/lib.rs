@@ -491,6 +491,13 @@ pub mod simd_masking_ops;
 #[cfg(feature = "std")]
 pub mod simd_stride;
 
+/// PRESENCE STRIDE patterns: a lane read with the presence plane that
+/// qualifies it, one AND in the same pass, no position list
+/// (`eq_u32_strided_to_mask_under`, `presence_in_record`, `live_tiles`).
+/// Re-exported through `ndarray::simd`.
+#[cfg(feature = "std")]
+pub mod simd_presence;
+
 /// Slice-level elementwise ops (f32/f64) built on the polyfill SIMD types.
 /// `add_f32`, `mul_f32`, `add_f32_inplace`, `scale_f32`, etc.
 /// Re-exported flat through `ndarray::simd::add_f32`.
