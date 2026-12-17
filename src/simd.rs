@@ -952,6 +952,11 @@ pub use crate::simd_masking_ops::ArgI32;
 pub use crate::simd_masking_ops::{code_power_sums_u8, CodePowerSums};
 pub use crate::simd_masking_ops::{full_add_mask, half_add_mask};
 #[cfg(feature = "std")]
+pub use crate::simd_presence::{
+    eq_u32_strided_to_mask_under, live_tiles, presence_in_record, ternary_match_strided16_to_mask_under,
+    ternary_match_strided_to_mask_under,
+};
+#[cfg(feature = "std")]
 pub use crate::simd_stride::{lut9, lut_u8, LookupU16, FACET_BYTES};
 // The popcount that closes the loop on the masks above: `mask_count` in ABI
 // terms. Already public at `ndarray::bitwise::popcount_batch_u64`; re-exported
