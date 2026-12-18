@@ -964,7 +964,7 @@ mod tests {
             let v = (mv as f32) * 2f32.powi(k as i32 - 24);
             // the shortcut's proof: below 2^27 no false tie can occur
             let false_tie = mv != 0 && h % 2 != 0 && f64::from(v) / f64::from(s) == h as f64 / 2.0;
-            assert_eq!(!(false_tie && h.abs() < 1 << 28), "false tie below 2^27 at k={k} d={d} h={h}");
+            assert!(!(false_tie && h.abs() < 1 << 28), "false tie below 2^27 at k={k} d={d} h={h}");
             // keep only true near-halves whose f64 quotient IS the false tie h/2
             if h % 2 == 0 || mv == 0 || f64::from(v) / f64::from(s) != h as f64 / 2.0 || h.abs() >= 1 << 63 {
                 continue;
@@ -982,7 +982,7 @@ mod tests {
                 let Ok(Quantized9::Wide(w)) = got else {
                     panic!("{got:?}")
                 };
-                assert_eq!(is_nearest(v, s, w, even), "d={d} even={even} got {w}, h={h}");
+                assert!(is_nearest(v, s, w, even), "d={d} even={even} got {w}, h={h}");
                 checked += 1;
             }
         }
