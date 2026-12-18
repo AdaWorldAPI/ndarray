@@ -186,6 +186,75 @@ pub enum Quantized9 {
     Wide(i64),
 }
 
+/// Why a pair of wide integer operands cannot enter a guarded Codec9 division.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pow2DivGuardError {
+    /// The original divisor was zero.
+    ZeroDivisor,
+    /// The common power-of-two rescaling rounded a nonzero divisor to zero.
+    RoundedZeroDivisor,
+}
+
+/// Rescales two signed integer division operands by their smallest common power
+/// of two that makes both magnitudes fit Codec9, rounding each magnitude once.
+///
+/// The operation refuses an original zero divisor and, critically, a nonzero
+/// divisor that the rescaling itself rounds to zero. It never clamps that
+/// divisor, reduces the shift to force an out-of-range numerator into the
+/// table, or passes through floating point. Returned rounded zeros are
+/// canonical observed `+0`, never [`EpiLane9::NEVER_TOUCHED`].
+///
+/// For the chosen `k`, the nonzero-divisor precondition is `k == 0` or
+/// `|d| >= 2^(k-1)` under [`TiesAway`], and `k == 0` or
+/// `|d| >= 2^(k-1) + 1` under [`TiesEven`]. Checking the actual rounded divisor
+/// keeps those rules attached to the selected `R` rather than duplicating them.
+///
+/// ```
+/// use ndarray::hpc::codec8::{TiesAway, TiesEven};
+/// use ndarray::hpc::codec9::{guard_div_operands_pow2, Pow2DivGuardError};
+///
+/// let (n, d) = guard_div_operands_pow2::<TiesAway>(300, -300).unwrap();
+/// assert_eq!((n.value(), d.value()), (Some(150), Some(-150)));
+/// assert_eq!(
+///     guard_div_operands_pow2::<TiesAway>(1024, 1),
+///     Err(Pow2DivGuardError::RoundedZeroDivisor),
+/// );
+/// assert_eq!(
+///     guard_div_operands_pow2::<TiesEven>(510, 1),
+///     Err(Pow2DivGuardError::RoundedZeroDivisor),
+/// );
+/// ```
+pub fn guard_div_operands_pow2<R: NearestRounding9>(
+    numerator: i64, divisor: i64,
+) -> Result<(EpiLane9, EpiLane9), Pow2DivGuardError> {
+    if divisor == 0 {
+        return Err(Pow2DivGuardError::ZeroDivisor);
+    }
+    let n_mag = numerator.unsigned_abs();
+    let d_mag = divisor.unsigned_abs();
+    let peak = n_mag.max(d_mag);
+    // `64 - leading_zeros(q)` is q.bit_length(). For peak > 255,
+    // q = floor((peak - 1) / 255), whose bit length is exactly
+    // ceil(log2(peak / 255)), without a floating-point logarithm.
+    let k = if peak <= 255 {
+        0
+    } else {
+        u64::BITS - ((peak - 1) / 255).leading_zeros()
+    };
+    let denominator = 1u64 << k;
+    let shifted_n = R::div_round_u64(n_mag, denominator);
+    let shifted_d = R::div_round_u64(d_mag, denominator);
+    if shifted_d == 0 {
+        return Err(Pow2DivGuardError::RoundedZeroDivisor);
+    }
+    debug_assert!(shifted_n <= 255 && shifted_d <= 255);
+    let lane = |value: i64, magnitude: u64| EpiLane9 {
+        magnitude: magnitude as u8,
+        positive: value >= 0 || magnitude == 0,
+    };
+    Ok((lane(numerator, shifted_n), lane(divisor, shifted_d)))
+}
+
 /// `x = m * 2^e` with an integer `m < 2^24`, for a finite non-negative `x`.
 #[inline(always)]
 fn split_f32(x: f32) -> (u128, i32) {
@@ -533,6 +602,74 @@ mod tests {
         assert_eq!(Even::encode_touched(-255.0).unwrap().codeword(), 0x0ff);
         assert_eq!(Even::encode_touched(1000.0).unwrap().codeword(), 0x1ff);
         assert_eq!(Even::encode_touched(-1000.0).unwrap().codeword(), 0x0ff);
+    }
+
+    #[test]
+    fn pow2_div_guard_pins_zero_divisor_counterexamples_and_safe_boundaries() {
+        assert_eq!(guard_div_operands_pow2::<TiesEven>(510, 1), Err(Pow2DivGuardError::RoundedZeroDivisor));
+        assert_eq!(guard_div_operands_pow2::<TiesAway>(1024, 1), Err(Pow2DivGuardError::RoundedZeroDivisor));
+        assert_eq!(guard_div_operands_pow2::<TiesAway>(512, 0), Err(Pow2DivGuardError::ZeroDivisor));
+
+        // TiesEven needs to be strictly above the half; TiesAway admits it.
+        let (n, d) = guard_div_operands_pow2::<TiesEven>(510, 2).unwrap();
+        assert_eq!((n.value(), d.value()), (Some(255), Some(1)));
+        let (n, d) = guard_div_operands_pow2::<TiesAway>(1020, 2).unwrap();
+        assert_eq!((n.value(), d.value()), (Some(255), Some(1)));
+        let (n, d) = guard_div_operands_pow2::<TiesAway>(-1020, -2).unwrap();
+        assert_eq!((n.value(), d.value()), (Some(-255), Some(-1)));
+
+        let (n, d) = guard_div_operands_pow2::<TiesAway>(0, i64::MIN).unwrap();
+        assert_eq!((n.value(), d.value()), (Some(0), Some(-128)));
+        assert_eq!(n.codeword(), 0x100, "a rounded numerator zero is touched +0");
+        let (n, d) = guard_div_operands_pow2::<TiesAway>(i64::MIN, i64::MIN).unwrap();
+        assert_eq!((n.value(), d.value()), (Some(-128), Some(-128)));
+    }
+
+    #[test]
+    fn pow2_div_guard_matches_the_independent_precondition_oracle() {
+        for a in -1024i64..=1024 {
+            for d in -1024i64..=1024 {
+                if d == 0 {
+                    continue;
+                }
+                let peak = a.unsigned_abs().max(d.unsigned_abs());
+                let k = if peak <= 255 {
+                    0
+                } else {
+                    u64::BITS - ((peak - 1) / 255).leading_zeros()
+                };
+                let away_safe = k == 0 || d.unsigned_abs() >= 1u64 << (k - 1);
+                let even_safe = k == 0 || d.unsigned_abs() >= (1u64 << (k - 1)) + 1;
+                let away = guard_div_operands_pow2::<TiesAway>(a, d);
+                let even = guard_div_operands_pow2::<TiesEven>(a, d);
+                assert_eq!(away.is_ok(), away_safe, "TiesAway a={a} d={d} k={k}");
+                assert_eq!(even.is_ok(), even_safe, "TiesEven a={a} d={d} k={k}");
+                if !away_safe {
+                    assert_eq!(away, Err(Pow2DivGuardError::RoundedZeroDivisor));
+                }
+                if !even_safe {
+                    assert_eq!(even, Err(Pow2DivGuardError::RoundedZeroDivisor));
+                }
+                if let Ok((n, d_code)) = away {
+                    assert!(n.value().unwrap().unsigned_abs() <= 255);
+                    assert!(d_code.value().unwrap().unsigned_abs() <= 255);
+                    let (neg_n, neg_d) = guard_div_operands_pow2::<TiesAway>(-a, -d).unwrap();
+                    assert_eq!(n.value().unwrap(), -neg_n.value().unwrap());
+                    assert_eq!(d_code.value().unwrap(), -neg_d.value().unwrap());
+                }
+            }
+        }
+        for a in -255i64..=255 {
+            for d in -255i64..=255 {
+                if d == 0 {
+                    continue;
+                }
+                for mode in [guard_div_operands_pow2::<TiesAway>(a, d), guard_div_operands_pow2::<TiesEven>(a, d)] {
+                    let (n, d_code) = mode.unwrap();
+                    assert_eq!((n.value(), d_code.value()), (Some(a as i16), Some(d as i16)));
+                }
+            }
+        }
     }
 
     #[test]
