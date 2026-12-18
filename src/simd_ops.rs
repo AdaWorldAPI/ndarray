@@ -629,29 +629,19 @@ pub fn bf16_tile_gemm_16x16(a_bf16: &[u16], b_bf16: &[u16], c: &mut [f32], k: us
     bf16_to_f32_batch(a_bf16, &mut a_f32);
     bf16_to_f32_batch(b_bf16, &mut b_f32);
 
-    // C[i,j] += dot(A row i, B col j) via F32x16 + FMA on 16-wide chunks.
-    // K is a multiple of 32, so chunks_exact(16) tiles A's row / B's column
-    // with no remainder.
-    for i in 0..16 {
-        let a_row = &a_f32[i * k..i * k + k];
-        for j in 0..16 {
-            // Gather B column j (row-major B is strided by 16) into a buffer so
-            // the dot product hits the contiguous chunks_exact(16) fast path.
-            let mut col = vec![0.0f32; k];
-            for (kk, slot) in col.iter_mut().enumerate() {
-                *slot = b_f32[kk * 16 + j];
-            }
-            let mut acc = F32x16::splat(0.0);
-            for (ra, rb) in a_row
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .zip(col.as_chunks::<16>().0)
-            {
-                acc = F32x16::from_slice(ra).mul_add(F32x16::from_slice(rb), acc);
-            }
-            c[i * 16 + j] += acc.reduce_sum();
+    // Row i of C is Σ_kk A[i][kk] · (row kk of B). Row-major B holds each
+    // row as 16 contiguous f32, one F32x16, so every step is one broadcast
+    // and one FMA over a row read in place: no column gather and no
+    // allocation per output element. Lane j accumulates A[i][kk]·B[kk][j]
+    // in kk order, the same order as a scalar reference.
+    let b_rows = b_f32.as_chunks::<16>().0;
+    let (c_rows, _) = c.as_chunks_mut::<16>();
+    for (a_row, c_row) in a_f32.chunks_exact(k).zip(c_rows.iter_mut()) {
+        let mut acc = F32x16::splat(0.0);
+        for (&a, b_row) in a_row.iter().zip(b_rows) {
+            acc = F32x16::splat(a).mul_add(F32x16::from_array(*b_row), acc);
         }
+        *c_row = (F32x16::from_array(*c_row) + acc).to_array();
     }
 }
 
