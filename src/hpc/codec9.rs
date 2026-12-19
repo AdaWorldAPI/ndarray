@@ -187,6 +187,22 @@ pub enum Quantized9 {
 }
 
 /// Why a pair of wide integer operands cannot enter a guarded Codec9 division.
+///
+/// ```
+/// use ndarray::hpc::codec8::TiesAway;
+/// use ndarray::hpc::codec9::{guard_div_operands_pow2, Pow2DivGuardError};
+///
+/// // The divisor was zero before any rescaling.
+/// assert_eq!(
+///     guard_div_operands_pow2::<TiesAway>(512, 0),
+///     Err(Pow2DivGuardError::ZeroDivisor),
+/// );
+/// // 1024 needs k = 2; the nonzero divisor 1 rounds to 0 under that shift.
+/// assert_eq!(
+///     guard_div_operands_pow2::<TiesAway>(1024, 1),
+///     Err(Pow2DivGuardError::RoundedZeroDivisor),
+/// );
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pow2DivGuardError {
     /// The original divisor was zero.
