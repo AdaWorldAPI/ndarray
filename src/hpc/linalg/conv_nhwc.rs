@@ -34,7 +34,7 @@ fn pad_dim(input: usize, filter: usize, stride: usize, padding: NhwcPadding) -> 
         NhwcPadding::Same => input.div_ceil(stride),
         NhwcPadding::Valid => {
             assert!(input >= filter, "VALID filter exceeds input");
-            (input - filter + stride) / stride
+            (input - filter) / stride + 1
         }
     };
     let total = ((out - 1) * stride + filter).saturating_sub(input);
@@ -485,6 +485,39 @@ mod tests {
             assert_eq!(a.to_bits(), e.to_bits(), "channel {ch}");
             assert_eq!(a.to_bits(), 0, "ReLU must map NaN to positive zero");
         }
+    }
+
+    #[test]
+    fn valid_extreme_stride_does_not_overflow() {
+        assert_eq!(pad(2, 1, usize::MAX, NhwcPadding::Valid), (1, 0));
+        let input = [2.0, 3.0];
+        let mut conv = [0.0; 2];
+        conv2d_nhwc_f32(
+            &input,
+            (1, 1, 2, 1),
+            &[4.0],
+            (1, 1, 1, 1),
+            None,
+            (usize::MAX, 1),
+            NhwcPadding::Valid,
+            NhwcActivation::None,
+            &mut conv,
+        );
+        assert_eq!(conv, [8.0, 12.0]);
+
+        let mut depthwise = [0.0; 2];
+        depthwise_nhwc_f32(
+            &input,
+            (1, 1, 2, 1),
+            &[5.0],
+            (1, 1, 1, 1),
+            None,
+            (usize::MAX, 1),
+            NhwcPadding::Valid,
+            NhwcActivation::None,
+            &mut depthwise,
+        );
+        assert_eq!(depthwise, [10.0, 15.0]);
     }
 
     #[test]
