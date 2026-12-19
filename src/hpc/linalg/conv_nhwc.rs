@@ -12,6 +12,16 @@
 use crate::simd::{mul_add_f32, F32x16};
 
 /// Spatial padding rule for NHWC convolution.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::linalg::conv_nhwc::NhwcPadding;
+///
+/// let valid = NhwcPadding::Valid;
+/// let same = NhwcPadding::Same;
+/// assert_ne!(valid, same);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NhwcPadding {
     /// Emit only positions whose full filter window lies inside the input.
@@ -21,6 +31,16 @@ pub enum NhwcPadding {
 }
 
 /// Terminal activation fused into an NHWC convolution.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::linalg::conv_nhwc::NhwcActivation;
+///
+/// let none = NhwcActivation::None;
+/// let relu = NhwcActivation::Relu;
+/// assert_ne!(none, relu);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NhwcActivation {
     /// Store the accumulated value unchanged.
@@ -370,7 +390,7 @@ mod tests {
                             }
                         }
                         out[((b * oh + oy) * ow + ox) * c + ch] =
-                            activate(total + bias.map_or(0.0, |v| v[ch]), activation);
+                            activate(total + bias.map_or(0.0, |v| v[c]), activation);
                     }
                 }
             }
@@ -592,6 +612,7 @@ mod tests {
             (1, 1),
             NhwcPadding::Valid,
             NhwcActivation::None,
+            &mut out,
         );
         assert_eq!(out.as_slice(), expected.as_slice());
     }
