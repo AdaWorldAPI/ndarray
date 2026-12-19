@@ -66,6 +66,7 @@ pub mod activations_ext;
 pub use activations_ext::{gelu_f32, gelu_tanh_f32, mish_f32, silu_f32, swish_f32};
 
 pub mod conv;
+pub mod conv_nhwc;
 
 pub mod polar;
 pub use polar::polar;
