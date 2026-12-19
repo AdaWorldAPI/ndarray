@@ -1,4 +1,4 @@
-//! Portable SIMD convolutions for TFLite's NHWC float layout.
+//! Shared-source SIMD convolutions for TFLite's NHWC float layout.
 //!
 //! The existing [`super::conv`] kernels are channel-first. FaceMesh V2 instead
 //! supplies NHWC inputs, OHWI CONV_2D filters and `[1, H, W, C]` depthwise
@@ -46,6 +46,21 @@ fn activate(v: f32, activation: NhwcActivation) -> f32 {
     match activation {
         NhwcActivation::None => v,
         NhwcActivation::Relu => v.max(0.0),
+    }
+}
+
+/// Native backends provide f32 FMA directly. SIMD128 does not, and its facade
+/// deliberately emulates `mul_add` through f64; ordinary f32 multiply + add is
+/// both cheaper and closer to the non-FMA scalar Reference on that target.
+#[inline(always)]
+fn conv_mul_add(x: F32x16, w: F32x16, acc: F32x16) -> F32x16 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        x * w + acc
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        x.mul_add(w, acc)
     }
 }
 
@@ -99,7 +114,7 @@ pub fn conv2d_nhwc_f32(
                                 let x = F32x16::from_slice(&input[ib + k..]);
                                 for (j, acc) in acc.iter_mut().enumerate().take(group) {
                                     let w = F32x16::from_slice(&filter[fb + j * filter_plane + k..]);
-                                    *acc = x.mul_add(w, *acc);
+                                    *acc = conv_mul_add(x, w, *acc);
                                 }
                                 k += 16;
                             }
@@ -164,7 +179,7 @@ pub fn depthwise_nhwc_f32(
                             let fb = (ky * fw + kx) * c + ch;
                             let x = F32x16::from_slice(&input[ib..]);
                             let w = F32x16::from_slice(&filter[fb..]);
-                            acc = x.mul_add(w, acc);
+                            acc = conv_mul_add(x, w, acc);
                         }
                     }
                     if let Some(bias) = bias {
@@ -226,7 +241,7 @@ pub fn prelu_nhwc_f32_inplace(x: &mut [f32], shape: (usize, usize, usize, usize)
         }
         while ch < c {
             let v = x[base + ch];
-            x[base + ch] = if v >= 0.0 { v } else { v * alpha[ch] };
+            x[base + ch] = if v >= 0.0 { v } else { v * alpha[i % c] };
             ch += 1;
         }
     }
