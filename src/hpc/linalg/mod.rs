@@ -5,7 +5,7 @@
 //!
 //! ```text
 //!   ┌─────────────────────────────────────────────────────────────┐
-//!   │  per-domain math: splat3d · cognitive cascade · jc pillars  │
+//!   │  per-domain math: splat3d, cognitive cascade, jc pillars  │
 //!   │  (Spd3 eig/sandwich, SH, EWA-projection, polar, mat-exp…)   │
 //!   ├─────────────────────────────────────────────────────────────┤
 //!   │  crate::hpc::linalg  ←── YOU ARE HERE                       │
@@ -66,6 +66,7 @@ pub mod activations_ext;
 pub use activations_ext::{gelu_f32, gelu_tanh_f32, mish_f32, silu_f32, swish_f32};
 
 pub mod conv;
+/// NHWC f32 convolution, depthwise convolution, and per-channel PReLU.
 pub mod conv_nhwc;
 
 pub mod polar;
