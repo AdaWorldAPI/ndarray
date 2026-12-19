@@ -612,7 +612,6 @@ mod tests {
             (1, 1),
             NhwcPadding::Valid,
             NhwcActivation::None,
-            &mut out,
         );
         assert_eq!(out.as_slice(), expected.as_slice());
     }
