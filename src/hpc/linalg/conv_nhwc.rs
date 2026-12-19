@@ -113,20 +113,14 @@ pub fn conv2d_nhwc_f32(
                             while k + 16 <= ci {
                                 let x = F32x16::from_slice(&input[ib + k..]);
                                 for (j, acc) in acc.iter_mut().enumerate().take(group) {
-                                    let w = F32x16::from_slice(
-                                        &filter[fb + j * filter_plane + k..]
-                                    );
+                                    let w = F32x16::from_slice(&filter[fb + j * filter_plane + k..]);
                                     *acc = conv_mul_add(x, w, *acc);
                                 }
                                 k += 16;
                             }
                             while k < ci {
                                 for (j, tail) in tail.iter_mut().enumerate().take(group) {
-                                    *tail = mul_add_f32(
-                                        input[ib + k],
-                                        filter[fb + j * filter_plane + k],
-                                        *tail,
-                                    );
+                                    *tail = mul_add_f32(input[ib + k], filter[fb + j * filter_plane + k], *tail);
                                 }
                                 k += 1;
                             }
@@ -405,7 +399,6 @@ mod tests {
                     &f,
                     (co, fh, fw, ci),
                     Some(&bias),
-                    (1, 1),
                     stride,
                     padding,
                     activation,
