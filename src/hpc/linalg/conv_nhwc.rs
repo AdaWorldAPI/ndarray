@@ -390,7 +390,7 @@ mod tests {
                             }
                         }
                         out[((b * oh + oy) * ow + ox) * c + ch] =
-                            activate(total + bias.map_or(0.0, |v| v[c]), activation);
+                            activate(total + bias.map_or(0.0, |v| v[ch]), activation);
                     }
                 }
             }
