@@ -5,7 +5,7 @@
 //!
 //! ```text
 //!   ┌─────────────────────────────────────────────────────────────┐
-//!   │  per-domain math: splat3d, cognitive cascade, jc pillars  │
+//!   │  per-domain math: splat3d · cognitive cascade · jc pillars  │
 //!   │  (Spd3 eig/sandwich, SH, EWA-projection, polar, mat-exp…)   │
 //!   ├─────────────────────────────────────────────────────────────┤
 //!   │  crate::hpc::linalg  ←── YOU ARE HERE                       │
