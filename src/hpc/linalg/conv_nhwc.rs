@@ -113,14 +113,20 @@ pub fn conv2d_nhwc_f32(
                             while k + 16 <= ci {
                                 let x = F32x16::from_slice(&input[ib + k..]);
                                 for (j, acc) in acc.iter_mut().enumerate().take(group) {
-                                    let w = F32x16::from_slice(&filter[fb + j * filter_plane + k..]);
+                                    let w = F32x16::from_slice(
+                                        &filter[fb + j * filter_plane + k..]
+                                    );
                                     *acc = conv_mul_add(x, w, *acc);
                                 }
                                 k += 16;
                             }
                             while k < ci {
                                 for (j, tail) in tail.iter_mut().enumerate().take(group) {
-                                    *tail = mul_add_f32(input[ib + k], filter[fb + j * filter_plane + k], *tail);
+                                    *tail = mul_add_f32(
+                                        input[ib + k],
+                                        filter[fb + j * filter_plane + k],
+                                        *tail,
+                                    );
                                 }
                                 k += 1;
                             }
@@ -186,7 +192,9 @@ pub fn depthwise_nhwc_f32(
                         acc = acc + F32x16::from_slice(&bias[ch..]);
                     }
                     if activation == NhwcActivation::Relu {
-                        acc = acc.simd_max(F32x16::splat(0.0));
+                        let zero = F32x16::splat(0.0);
+                        // Match `f32::max`: an unordered/NaN lane selects zero.
+                        acc = zero.simd_lt(acc).select(acc, zero);
                     }
                     acc.copy_to_slice(&mut out[out_base + ch..]);
                     ch += 16;
@@ -397,6 +405,7 @@ mod tests {
                     &f,
                     (co, fh, fw, ci),
                     Some(&bias),
+                    (1, 1),
                     stride,
                     padding,
                     activation,
@@ -450,6 +459,38 @@ mod tests {
         for (i, (&a, &v)) in x.iter().zip(&original).enumerate() {
             let expected = if v >= 0.0 { v } else { v * alpha[i % c] };
             assert_eq!(a.to_bits(), expected.to_bits(), "lane {i}");
+        }
+    }
+
+    #[test]
+    fn depthwise_relu_matches_scalar_nan_semantics() {
+        let x = [f32::NAN; 17];
+        let f = [1.0; 17];
+        let mut actual = [f32::NAN; 17];
+        depthwise_nhwc_f32(
+            &x,
+            (1, 1, 1, 17),
+            &f,
+            (1, 1, 1, 17),
+            None,
+            (1, 1),
+            NhwcPadding::Valid,
+            NhwcActivation::Relu,
+            &mut actual,
+        );
+        let expected = reference_depthwise(
+            &x,
+            (1, 1, 1, 17),
+            &f,
+            (1, 1, 1, 17),
+            None,
+            (1, 1),
+            NhwcPadding::Valid,
+            NhwcActivation::Relu,
+        );
+        for (ch, (&a, &e)) in actual.iter().zip(&expected).enumerate() {
+            assert_eq!(a.to_bits(), e.to_bits(), "channel {ch}");
+            assert_eq!(a.to_bits(), 0, "ReLU must map NaN to positive zero");
         }
     }
 
