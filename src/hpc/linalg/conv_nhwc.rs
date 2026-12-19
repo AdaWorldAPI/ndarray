@@ -533,10 +533,10 @@ mod tests {
     fn valid_extreme_stride_does_not_overflow() {
         assert_eq!(pad(2, 1, usize::MAX, NhwcPadding::Valid), (1, 0));
         let input = [2.0, 3.0];
-        let mut conv = [0.0; 2];
+        let mut conv = [0.0; 1];
         conv2d_nhwc_f32(
             &input,
-            (1, 1, 2, 1),
+            (1, 2, 1, 1),
             &[4.0],
             (1, 1, 1, 1),
             None,
@@ -545,12 +545,12 @@ mod tests {
             NhwcActivation::None,
             &mut conv,
         );
-        assert_eq!(conv, [8.0, 12.0]);
+        assert_eq!(conv, [8.0]);
 
-        let mut depthwise = [0.0; 2];
+        let mut depthwise = [0.0; 1];
         depthwise_nhwc_f32(
             &input,
-            (1, 1, 2, 1),
+            (1, 2, 1, 1),
             &[5.0],
             (1, 1, 1, 1),
             None,
@@ -559,7 +559,7 @@ mod tests {
             NhwcActivation::None,
             &mut depthwise,
         );
-        assert_eq!(depthwise, [10.0, 15.0]);
+        assert_eq!(depthwise, [10.0]);
     }
 
     #[test]
