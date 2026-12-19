@@ -454,11 +454,12 @@ mod tests {
     }
 
     #[test]
-    fn same_padding_and_disable_witnesses_can_fire() {
+    fn same_padding_and_scalar_reference_parity() {
         assert_eq!(pad(8, 3, 2, NhwcPadding::Same), (4, 0));
         assert_eq!(pad(4, 2, 2, NhwcPadding::Same), (2, 0));
         assert_eq!(pad(8, 3, 2, NhwcPadding::Valid), (3, 0));
-        // A SIMD-disabled call is the independent scalar Reference used above.
+        // A simple exact case against the independent scalar Reference.
+        // Integrated lane-disable identity remains a LaneHook test.
         let x = [1.0f32; 16 * 16];
         let f = [1.0f32; 16 * 16];
         let mut out = [0.0f32; 16];
