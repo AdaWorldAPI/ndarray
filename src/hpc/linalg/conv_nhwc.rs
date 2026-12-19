@@ -9,19 +9,23 @@
 //! Vector accumulation changes the scalar reduction order. Consumers must use
 //! an explicit f32 tolerance and certify the composed model separately.
 
-#![allow(missing_docs)]
-
 use crate::simd::{mul_add_f32, F32x16};
 
+/// Spatial padding rule for NHWC convolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NhwcPadding {
+    /// Emit only positions whose full filter window lies inside the input.
     Valid,
+    /// Pad both spatial axes so the output uses `ceil(input / stride)` geometry.
     Same,
 }
 
+/// Terminal activation fused into an NHWC convolution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NhwcActivation {
+    /// Store the accumulated value unchanged.
     None,
+    /// Apply scalar-compatible `value.max(0.0)`, including its NaN behavior.
     Relu,
 }
 
@@ -69,6 +73,20 @@ fn conv_mul_add(x: F32x16, w: F32x16, acc: F32x16) -> F32x16 {
 /// `input_shape` is `(N,H,W,C)` and `filter_shape` is `(CO,fh,fw,C)`.
 /// `out` has exactly `N*OH*OW*CO` elements. Out-of-image taps are skipped,
 /// matching lance-graph's `Reference` rather than reading padded storage.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::linalg::conv_nhwc::{conv2d_nhwc_f32, NhwcActivation, NhwcPadding};
+///
+/// let input = [1.0, 2.0, 3.0, 4.0];
+/// let mut out = [0.0; 4];
+/// conv2d_nhwc_f32(
+///     &input, (1, 2, 2, 1), &[1.0], (1, 1, 1, 1), None, (1, 1),
+///     NhwcPadding::Same, NhwcActivation::None, &mut out,
+/// );
+/// assert_eq!(out, input);
+/// ```
 pub fn conv2d_nhwc_f32(
     input: &[f32], input_shape: (usize, usize, usize, usize), filter: &[f32],
     filter_shape: (usize, usize, usize, usize), bias: Option<&[f32]>, stride: (usize, usize), padding: NhwcPadding,
@@ -140,6 +158,20 @@ pub fn conv2d_nhwc_f32(
 ///
 /// Channels are vector lanes, so no horizontal reduction is needed. Optional
 /// bias and fused None/ReLU are applied before the terminal store.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::linalg::conv_nhwc::{depthwise_nhwc_f32, NhwcActivation, NhwcPadding};
+///
+/// let input = [1.0, -2.0, 3.0, -4.0];
+/// let mut out = [0.0; 4];
+/// depthwise_nhwc_f32(
+///     &input, (1, 1, 1, 4), &[1.0; 4], (1, 1, 1, 4), None, (1, 1),
+///     NhwcPadding::Valid, NhwcActivation::Relu, &mut out,
+/// );
+/// assert_eq!(out, [1.0, 0.0, 3.0, 0.0]);
+/// ```
 pub fn depthwise_nhwc_f32(
     input: &[f32], input_shape: (usize, usize, usize, usize), filter: &[f32],
     filter_shape: (usize, usize, usize, usize), bias: Option<&[f32]>, stride: (usize, usize), padding: NhwcPadding,
@@ -224,6 +256,16 @@ pub fn depthwise_nhwc_f32(
 /// This covers FaceMesh's channel slope form. General broadcasting remains the
 /// consumer's responsibility. The comparison preserves `-0` and sends NaN
 /// through the negative/NaN multiplication arm, as lance-graph Reference does.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::linalg::conv_nhwc::prelu_nhwc_f32_inplace;
+///
+/// let mut x = [-1.0, 2.0];
+/// prelu_nhwc_f32_inplace(&mut x, (1, 1, 1, 2), &[0.25, 0.5]);
+/// assert_eq!(x, [-0.25, 2.0]);
+/// ```
 pub fn prelu_nhwc_f32_inplace(x: &mut [f32], shape: (usize, usize, usize, usize), alpha: &[f32]) {
     let (n, h, w, c) = shape;
     assert_eq!(x.len(), n * h * w * c, "input length");
