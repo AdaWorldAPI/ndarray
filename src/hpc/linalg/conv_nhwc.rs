@@ -241,7 +241,7 @@ pub fn prelu_nhwc_f32_inplace(x: &mut [f32], shape: (usize, usize, usize, usize)
         }
         while ch < c {
             let v = x[base + ch];
-            x[base + ch] = if v >= 0.0 { v } else { v * alpha[i % c] };
+            x[base + ch] = if v >= 0.0 { v } else { v * alpha[ch] };
             ch += 1;
         }
     }
