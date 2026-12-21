@@ -1,0 +1,129 @@
+name: Weekly hardware snapshots
+
+# A first snapshot is attempted on merge of this workflow. Future snapshots
+# follow the weekly schedule or an explicit manual dispatch, not every push.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/hardware-snapshots.yml'
+      - 'scripts/hardware-snapshot.sh'
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/hardware-snapshots.yml'
+      - 'scripts/hardware-snapshot.sh'
+  workflow_dispatch:
+  schedule:
+    - cron: '0 17 * * 5'
+      timezone: Europe/Berlin
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hardware-snapshot-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          echo "build=false" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || exit 0
+            # Initial push is bootstrap only; subsequent source revisions
+            # are released via the schedule or manual dispatch.
+            if [[ "$GITHUB_EVENT_NAME" == push && -n "$(git tag --list 'snapshot-*')" ]]; then exit 0; fi
+            if [[ -n "$(git tag --points-at HEAD --list 'snapshot-*')" ]]; then exit 0; fi
+          fi
+          printf 'tag=snapshot-%s-%s\n' "$(TZ=Europe/Berlin date +%Y.%m.%d)" "$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { profile: x86-64-v2, runner: ubuntu-24.04 }
+          - { profile: x86-avx, runner: ubuntu-24.04 }
+          - { profile: x86-64-v3, runner: ubuntu-24.04 }
+          - { profile: x86-64-v4, runner: ubuntu-24.04 }
+          - { profile: sapphirerapids, runner: ubuntu-24.04 }
+          - { profile: aarch64, runner: ubuntu-24.04 }
+          - { profile: cortex-a53, runner: ubuntu-24.04 }
+          - { profile: cortex-a72, runner: ubuntu-24.04 }
+          - { profile: cortex-a76, runner: ubuntu-24.04 }
+          - { profile: neoverse-v2, runner: ubuntu-24.04 }
+          - { profile: apple-m2, runner: macos-15 }
+          - { profile: wasm-scalar, runner: ubuntu-24.04 }
+          - { profile: wasm-simd128, runner: ubuntu-24.04 }
+          - { profile: wasm-relaxed, runner: ubuntu-24.04 }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - if: startsWith(matrix.profile, 'wasm-')
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Build and verify named realization
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: bash scripts/hardware-snapshot.sh "$PROFILE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hardware-${{ matrix.profile }}
+          path: snapshot-dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, build]
+    if: github.event_name != 'pull_request' && needs.plan.outputs.build == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: hardware-*
+          path: dist
+          merge-multiple: true
+      - name: Verify all artifacts and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          archives=(*.tar.gz)
+          [[ "${#archives[@]}" -eq 14 ]]
+          sha256sum -- *.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          # Create a draft first; only publish after all assets are uploaded.
+          # A failed draft upload needs maintainer review, never silent overwrite.
+          printf 'Development snapshot of the SIMD masking parity witness, not a crates.io release.\n\nSource: %s\nCI: %s/%s/actions/runs/%s\n\nEach archive includes a build profile, toolchain, resolved Cargo.lock, license and verification record. AVX-512, Sapphire Rapids, Cortex-A76, Neoverse V2 and Apple M2 are compile-only in this workflow. Other rows run on native CI, QEMU or Node; see each manifest. Linux artifacts use the runner sysroot, not a universal glibc ABI. WASM modules run via the included Node harness.\n' \
+            "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > notes.txt
+          gh release create "$TAG" "${archives[@]}" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "ndarray hardware snapshot $TAG" --notes-file notes.txt \
+            --generate-notes --draft --prerelease
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
