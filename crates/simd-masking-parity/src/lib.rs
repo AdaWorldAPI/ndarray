@@ -27,7 +27,7 @@
 //! the index-addressed permutation/scatter family); `0xD3x` the
 //! index-addressed `masked_group_sum_i32_via` (two-hop zero-fallback); `0xD4x`
 //! `eq_u32_via_to_mask` (the same index lane, packed as a predicate rather than
-//! folded into a sum); `0xExx` the `F64x8` lane compares (all six relations
+//! folded into a sum) and its ordered sibling `range_i32_via_to_mask`; `0xExx` the `F64x8` lane compares (all six relations
 //! over every pair of 16 IEEE edge values: NaN, ±0, ±inf, subnormal); `0x73x` / `0x74x` / `0x750` the strided 16-byte register match (all sixteen
 //! bytes; strides 16 / 20 / 32 / 512 from first offsets 0..15, care bits in
 //! bytes 12..16); `0xFxx` the 16-lane byte vectors `I8x16` / `U8x16` (wrapping
@@ -60,10 +60,10 @@ use ndarray::simd::{
     masked_strided_group_sum, masked_sum_i32, masked_sum_wrapping_add_i32, nan_where_clear_f32, nan_where_clear_f64,
     ne_f32_to_mask, ne_f64_to_mask, ne_i32_to_mask, ne_i32_to_mask_under, ne_u32_to_mask, ne_u32_to_mask_under,
     ne_u64_to_mask, ne_u8_to_mask, not_nan_f32_to_mask, not_nan_f64_to_mask, presence_nan_mismatches_f32,
-    presence_nan_mismatches_f64, sum_i32_at, ternary_match_strided16_to_mask, ternary_match_strided_to_mask,
-    ternary_match_u32_to_mask, ternary_match_u32_to_mask_under, ternary_match_u64_to_mask,
-    ternary_match_u64_to_mask_under, ternlog, F32x16, F64x8, I16x32, I32x16, I8x16, I8x64, KeyRunCarry, MortonDir, U32x16,
-    U64x8, U8x16,
+    presence_nan_mismatches_f64, range_i32_via_to_mask, sum_i32_at, ternary_match_strided16_to_mask,
+    ternary_match_strided_to_mask, ternary_match_u32_to_mask, ternary_match_u32_to_mask_under,
+    ternary_match_u64_to_mask, ternary_match_u64_to_mask_under, ternlog, F32x16, F64x8, I16x32, I32x16, I8x16, I8x64,
+    KeyRunCarry, MortonDir, U32x16, U64x8, U8x16,
 };
 
 /// Number of check groups [`run`] executes (for the log line only).
@@ -1984,6 +1984,22 @@ fn check_gather_scatter_group() -> Result<(), u32> {
             return Err(0xD40);
         }
 
+        // ── range_i32_via_to_mask ────────────────────────────────────────
+        // The ordered sibling, over the same index lane.
+        let signed: Vec<i32> = table.iter().map(|&t| t as i32 - 2).collect();
+        for (lo, hi) in [(i32::MIN, -1), (0, i32::MAX), (-1, 1), (1, 0)] {
+            via_mask.fill(u64::MAX);
+            range_i32_via_to_mask(&index2, &signed, lo, hi, &mut via_mask);
+            let want = reference_mask(n, out_len, |i| {
+                signed
+                    .get(index2[i] as usize)
+                    .is_some_and(|v| (lo..=hi).contains(v))
+            });
+            if via_mask != want {
+                return Err(0xD41);
+            }
+        }
+
         // ── masked_key_run_count_u32 ─────────────────────────────────────
         // A key-ORDERED lane (sorted with repeats), folded in uneven tiles
         // with the carry threaded through; the reference is a plain
@@ -2160,7 +2176,11 @@ fn check_widen_i8() -> Result<(), u32> {
                 return Err(0x1620 + i as u32);
             }
         }
-        if I16x32::from_array(lo).narrow_saturating_i8(I16x32::from_array(hi)).to_array() != v {
+        if I16x32::from_array(lo)
+            .narrow_saturating_i8(I16x32::from_array(hi))
+            .to_array()
+            != v
+        {
             return Err(0x1640);
         }
         neg += v.iter().filter(|&&b| b < 0).count();
