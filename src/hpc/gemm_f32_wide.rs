@@ -36,7 +36,7 @@ const MC: usize = 96;
 ///
 /// Element `(i, j)` is computed as `s = Σ_p a[i,p] * b[p,j]` in f64 over
 /// ascending `p`, then `fma(alpha, s, beta * c[i,j])`, then one narrowing to
-/// f32. `beta * c[i,j]` is exact in f64.
+/// f32. `beta * c[i,j]` is exact in f64, and `+0.0` where `c` is not read.
 ///
 /// `c` is not read when it is `None` or when `beta == 0`. `alpha == 0` does not
 /// skip the product, so NaN and infinity in `a` or `b` still propagate. With
@@ -99,7 +99,7 @@ pub fn gemm_f32_wide(
                     let at = (i0 + i, j0 + j);
                     out[at] = match &c {
                         Some(c) => mul_add_f64(alpha, s, beta * f64::from(c[at])),
-                        None => alpha * s,
+                        None => alpha * s + 0.0,
                     } as f32;
                 }
             }
@@ -197,8 +197,8 @@ mod tests {
         f32::from_bits(sign | exp | (z as u32 & 0x007F_FFFF))
     }
 
-    fn mat(m: usize, n: usize, salt: u64) -> Array2<f32> {
-        Array2::from_shape_fn((m, n), |(i, j)| rnd(salt ^ (i * 100_003 + j) as u64))
+    fn mat(m: usize, n: usize, stream: u64) -> Array2<f32> {
+        Array2::from_shape_fn((m, n), |(i, j)| rnd(stream ^ (i * 100_003 + j) as u64))
     }
 
     /// The documented sequence, unfused and scalar.
@@ -277,6 +277,9 @@ mod tests {
         gemm_f32_wide(1.0, a.view(), b.view(), 2.0, Some(Array2::ones((2, 3)).view()), out.view_mut());
         assert!(out.iter().all(|&v| v == 2.0));
         gemm_f32_wide(1.0, a.view(), b.view(), 0.0, Some(nan.view()), out.view_mut());
+        assert!(out.iter().all(|&v| v.to_bits() == 0));
+        // A zero sum stays +0.0 under a negative alpha, as `fma(alpha, s, 0.0)` gives.
+        gemm_f32_wide(-1.0, a.view(), b.view(), 1.0, None, out.view_mut());
         assert!(out.iter().all(|&v| v.to_bits() == 0));
         // alpha == 0 still propagates a NaN operand.
         let one = Array2::ones((3, 3));
