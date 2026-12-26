@@ -14,23 +14,44 @@
 //!
 //! Operands are strided views: a transpose is `.t()`, a broadcast bias is
 //! `.broadcast(..)` (stride 0), and neither copies. The only scratch is a fixed
-//! stack panel; nothing is allocated.
+//! stack panel; the kernel allocates nothing.
 
 use crate::simd::{mul_add_f64, F64x8, PREFERRED_F64_LANES};
-use crate::{ArrayView1, ArrayView2, ArrayViewMut2};
+use crate::{s, ArrayView1, ArrayView2, ArrayView3, ArrayViewMut2, ArrayViewMut3, Axis};
 
-/// Registers per row of the kernel. Two where an [`F64x8`] is one register,
-/// one where it is several, so the sums stay in registers. The choice
-/// changes speed only: every element runs the same operations in any width.
-const W: usize = if PREFERRED_F64_LANES >= 8 { 2 } else { 1 };
+/// Registers per row of the kernel. Three where an [`F64x8`] is one register,
+/// one where it is several, so the sums stay in registers. These constants
+/// change speed only: every element runs the same operations in any layout.
+const W: usize = if PREFERRED_F64_LANES >= 8 { 3 } else { 1 };
 /// Columns per panel.
 const NR: usize = 8 * W;
 /// Rows held in registers together.
-const MR: usize = 6;
-/// Depth of one packed panel.
-const KC: usize = 256;
+const MR: usize = if PREFERRED_F64_LANES >= 8 { 8 } else { 6 };
+/// Depth of one packed panel, so that it stays in the first-level cache.
+const KC: usize = 128;
 /// Rows accumulated against one packing of a panel; a multiple of `MR`.
 const MC: usize = 96;
+/// The kernel's working memory. On a 64-byte boundary, so that no register
+/// load spans two cache lines (measured: up to twice as slow when they do).
+#[repr(C, align(64))]
+struct Scratch {
+    /// Widened columns of `b`: `panel[p][j]`.
+    panel: [[f64; NR]; KC],
+    /// Running sums: `acc[i][j]`.
+    acc: [[f64; NR]; MC],
+    /// Widened rows of `a`.
+    rows: [[f64; KC]; MR],
+}
+
+impl Scratch {
+    const fn new() -> Self {
+        Self {
+            panel: [[0.0; NR]; KC],
+            acc: [[0.0; NR]; MC],
+            rows: [[0.0; KC]; MR],
+        }
+    }
+}
 
 /// `out = alpha * (a · b) + beta * c`, all f32, with exact products.
 ///
@@ -63,7 +84,7 @@ const MC: usize = 96;
 /// ```
 pub fn gemm_f32_wide(
     alpha: f32, a: ArrayView2<'_, f32>, b: ArrayView2<'_, f32>, beta: f32, c: Option<ArrayView2<'_, f32>>,
-    mut out: ArrayViewMut2<'_, f32>,
+    out: ArrayViewMut2<'_, f32>,
 ) {
     let (m, k) = a.dim();
     let (kb, n) = b.dim();
@@ -73,34 +94,77 @@ pub fn gemm_f32_wide(
     if let Some(c) = &c {
         assert_eq!(c.dim(), (m, n), "c has the wrong shape");
     }
-    let (alpha, beta) = (f64::from(alpha), f64::from(beta));
+    product(f64::from(alpha), a, b, f64::from(beta), c, out, &mut Scratch::new());
+}
 
-    let mut panel = [[0.0f64; NR]; KC];
+/// `out[i] = lhs[i] · rhs[i]` over a leading batch axis, with the arithmetic of
+/// [`gemm_f32_wide`]: shapes `[b, m, k] × [b, k, n] → [b, m, n]`. A `rhs` with
+/// batch size 1 is shared by every `lhs[i]`.
+///
+/// # Panics
+///
+/// Panics if the shapes do not fit together as above.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::{arr3, Array3};
+/// use ndarray::simd::matmul_f32_batched_wide;
+///
+/// let a = arr3(&[[[1.0f32, 2.0]], [[3.0, 4.0]]]);
+/// let shared = arr3(&[[[1.0f32, 0.0], [1.0, 1.0]]]);
+/// let mut out = Array3::<f32>::zeros((2, 1, 2));
+/// matmul_f32_batched_wide(a.view(), shared.view(), out.view_mut());
+/// assert_eq!(out, arr3(&[[[3.0f32, 2.0]], [[7.0, 4.0]]]));
+/// ```
+pub fn matmul_f32_batched_wide(lhs: ArrayView3<'_, f32>, rhs: ArrayView3<'_, f32>, mut out: ArrayViewMut3<'_, f32>) {
+    let ((b, m, k), (rb, kr, n)) = (lhs.dim(), rhs.dim());
+    assert_eq!(k, kr, "lhs is {m}x{k} but rhs is {kr}x{n}");
+    assert!(rb == b || rb == 1, "batch sizes {b} and {rb} do not agree");
+    assert_eq!(out.dim(), (b, m, n), "out has the wrong shape");
+    let mut scratch = Scratch::new();
+    for i in 0..b {
+        let r = rhs.index_axis(Axis(0), if rb == 1 { 0 } else { i });
+        product(1.0, lhs.index_axis(Axis(0), i), r, 0.0, None, out.index_axis_mut(Axis(0), i), &mut scratch);
+    }
+}
+
+/// The product itself, on checked shapes.
+fn product(
+    alpha: f64, a: ArrayView2<'_, f32>, b: ArrayView2<'_, f32>, beta: f64, c: Option<ArrayView2<'_, f32>>,
+    mut out: ArrayViewMut2<'_, f32>, scratch: &mut Scratch,
+) {
+    let ((m, k), n) = (a.dim(), b.ncols());
+    let Scratch { panel, acc, rows } = scratch;
     for j0 in (0..n).step_by(NR) {
         let jb = NR.min(n - j0);
         for i0 in (0..m).step_by(MC) {
             let ib = MC.min(m - i0);
-            let mut acc = [[0.0f64; NR]; MC];
+            acc[..ib].fill([0.0; NR]);
             for p0 in (0..k).step_by(KC) {
                 let pb = KC.min(k - p0);
                 pack(&b, p0, j0, jb, &mut panel[..pb]);
-                let mut i = 0;
-                while i + MR <= ib {
-                    accumulate::<MR>(&a, i0 + i, p0, &panel[..pb], &mut acc[i..]);
-                    i += MR;
-                }
-                while i < ib {
-                    accumulate::<1>(&a, i0 + i, p0, &panel[..pb], &mut acc[i..]);
-                    i += 1;
+                let (panel, acc) = (&panel[..pb], &mut acc[..ib]);
+                match jb.div_ceil(8) {
+                    1 => tile::<1>(&a, i0, p0, panel, acc, rows),
+                    2 => tile::<2>(&a, i0, p0, panel, acc, rows),
+                    _ => tile::<W>(&a, i0, p0, panel, acc, rows),
                 }
             }
             for (i, row) in acc[..ib].iter().enumerate() {
-                for (j, &s) in row[..jb].iter().enumerate() {
-                    let at = (i0 + i, j0 + j);
-                    out[at] = match &c {
-                        Some(c) => mul_add_f64(alpha, s, beta * f64::from(c[at])),
-                        None => alpha * s + 0.0,
-                    } as f32;
+                let mut dst = out.slice_mut(s![i0 + i, j0..j0 + jb]);
+                match &c {
+                    Some(c) => {
+                        let c = c.slice(s![i0 + i, j0..j0 + jb]);
+                        for ((d, &s), &c) in dst.iter_mut().zip(row).zip(c) {
+                            *d = mul_add_f64(alpha, s, beta * f64::from(c)) as f32;
+                        }
+                    }
+                    None => {
+                        for (d, &s) in dst.iter_mut().zip(row) {
+                            *d = (alpha * s + 0.0) as f32;
+                        }
+                    }
                 }
             }
         }
@@ -152,22 +216,43 @@ fn widen(src: ArrayView1<'_, f32>, at: usize, dst: &mut [f64]) {
     }
 }
 
+/// Add one panel's products to `acc`, for its first `8 * V` columns.
+#[inline(always)]
+fn tile<const V: usize>(
+    a: &ArrayView2<'_, f32>, i0: usize, p0: usize, panel: &[[f64; NR]], acc: &mut [[f64; NR]],
+    rows: &mut [[f64; KC]; MR],
+) {
+    let mut i = 0;
+    while i + MR <= acc.len() {
+        accumulate::<V, MR>(a, i0 + i, p0, panel, &mut acc[i..], rows);
+        i += MR;
+    }
+    while i + 2 <= acc.len() {
+        accumulate::<V, 2>(a, i0 + i, p0, panel, &mut acc[i..], rows);
+        i += 2;
+    }
+    if i < acc.len() {
+        accumulate::<V, 1>(a, i0 + i, p0, panel, &mut acc[i..], rows);
+    }
+}
+
 /// `acc[r] += Σ_p a[i + r, p0 + p] * panel[p]` for `R` rows, the sums staying
 /// in registers for the whole panel.
 #[inline(always)]
-fn accumulate<const R: usize>(
+fn accumulate<const V: usize, const R: usize>(
     a: &ArrayView2<'_, f32>, i: usize, p0: usize, panel: &[[f64; NR]], acc: &mut [[f64; NR]],
+    rows: &mut [[f64; KC]; MR],
 ) {
     // Widened once, ahead of the loop, so each step broadcasts from memory.
-    let mut rows = [[0.0f64; KC]; R];
-    for (r, dst) in rows.iter_mut().enumerate() {
+    for (r, dst) in rows[..R].iter_mut().enumerate() {
         widen(a.row(i + r), p0, &mut dst[..panel.len()]);
     }
-    let mut sum: [[F64x8; W]; R] =
-        core::array::from_fn(|r| core::array::from_fn(|w| F64x8::from_slice(&acc[r][8 * w..])));
+    let rows: &[[f64; KC]; R] = rows.first_chunk().expect("R <= MR");
+    let mut sum: [[F64x8; V]; R] =
+        core::array::from_fn(|r| core::array::from_fn(|v| F64x8::from_slice(&acc[r][8 * v..])));
     for (p, col) in panel.iter().enumerate().take(KC) {
-        let vb: [F64x8; W] = core::array::from_fn(|w| F64x8::from_slice(&col[8 * w..]));
-        for (sum, row) in sum.iter_mut().zip(&rows) {
+        let vb: [F64x8; V] = core::array::from_fn(|v| F64x8::from_slice(&col[8 * v..]));
+        for (sum, row) in sum.iter_mut().zip(rows) {
             let va = F64x8::splat(row[p]);
             for (s, &vb) in sum.iter_mut().zip(&vb) {
                 *s = va.mul_add(vb, *s);
@@ -175,8 +260,8 @@ fn accumulate<const R: usize>(
         }
     }
     for (sum, dst) in sum.iter().zip(acc) {
-        for (w, s) in sum.iter().enumerate() {
-            s.copy_to_slice(&mut dst[8 * w..]);
+        for (v, s) in sum.iter().enumerate() {
+            s.copy_to_slice(&mut dst[8 * v..]);
         }
     }
 }
@@ -184,7 +269,7 @@ fn accumulate<const R: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{s, Array2};
+    use crate::{Array2, Array3};
 
     /// f32 with a full mantissa and a spread of exponents.
     fn rnd(seed: u64) -> f32 {
@@ -230,6 +315,7 @@ mod tests {
             (13, 17, 31),
             (97, 10, 40),
             (100, 23, 520),
+            (203, 101, 90),
         ];
         for (m, n, k) in shapes {
             let (a, b) = (mat(m, k, 1), mat(k, n, 2));
@@ -256,6 +342,25 @@ mod tests {
         let got = whole.slice(s![.., ..;2]).to_owned();
         assert_eq!(bits(&got), bits(&reference(1.0, a, b, 1.0, Some(c))));
         assert!(whole.slice(s![.., 1..;2]).iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn batches_equal_their_single_products_bit_for_bit() {
+        let make = |b, m, n, stream: u64| {
+            Array3::from_shape_fn((b, m, n), |(i, j, l)| rnd(stream ^ (i * 7_000_003 + j * 10_007 + l) as u64))
+        };
+        for (b, m, k, n) in [(5, 40, 130, 70), (1, 203, 90, 100), (12, 3, 4, 5)] {
+            let lhs = make(b, m, k, 9);
+            for rhs in [make(b, k, n, 10), make(1, k, n, 11)] {
+                let mut out = Array3::from_elem((b, m, n), f32::NAN);
+                matmul_f32_batched_wide(lhs.view(), rhs.view(), out.view_mut());
+                for i in 0..b {
+                    let r = rhs.index_axis(Axis(0), i % rhs.dim().0);
+                    let want = reference(1.0, lhs.index_axis(Axis(0), i), r, 0.0, None);
+                    assert_eq!(bits(&out.index_axis(Axis(0), i).to_owned()), bits(&want));
+                }
+            }
+        }
     }
 
     /// 1e8 + 1 is not an f32, so an f32 running sum loses the ones.
