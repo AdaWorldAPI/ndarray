@@ -4,6 +4,8 @@ READ BY: savant-architect, vector-synthesis, simd-savant, anyone adding arithmet
 
 Status: research result, 2026-12-05, Linear EXO-535. Base master 2d730df. Shipped, all in `abakus::pm`, no new SIMD primitive: the polarity laws (`lift_odd`, `lift_even`, `lift_xor`, and the order law `cmp_pm`) and the operations over them (`mul_pm`, `div_pm`, `div_const_pm`, `rem_pm`, `min_pm`, `max_pm`, `clamp_pm`, `abs_pm`, `relu_pm`, `square_pm`, `shr_pm`, `avg_pm`, `sum_pm`). The one remaining gap is the element-wise multiply-accumulate, which needs a u16 → i32 widening word (open item 1).
 
+> ⊘ **Status superseded 2026-12-25.** The multiply-accumulate gap closed with `PmMac` (#446, Section 12) and needed no backend word. `div_pm` k = 1 and `rem_pm` now read their magic from one u16 table per lane through `U8x64::lookup_u16` (#456, Section 15). Section 16 classifies every widening sequence against the existing primitives; one gap remains, terminal requantization, and it is parked (Section 11, item 9).
+
 ## Section 1: Principle
 
 - U8 provides magnitude arithmetic.
@@ -234,6 +236,8 @@ Timing, ns per 64 lanes, same host and setup as Section 6, two passes each:
 6. `avg_pm` on AVX2.
 7. NEON/wasm timing on hardware (correctness only so far).
 8. LG bridge W5 (lance-graph).
+9. Terminal requantization of a `PmMacSum` back to P×M U8 under a declared rounding, with an exact saturation mask (Section 16). PARKED: one example-level consumer reads `PmMacSum`, and none writes a result back into Codec9 lanes. Defining it changes a public contract.
+10. LUT9 u8-gather arm: measured on AVX-512 only; AVX2 build and the table-padding decision (per-call padded copy vs a padded table type) are open (Section 15).
 
 ## Section 12: ADD_MUL (2026-12-05, after #445)
 
@@ -314,7 +318,7 @@ Timing (ns per 64 lanes, best of 50, two passes; AVX-512 = default config on an 
 Neither path wins on both tiers. The f32 path is faster on AVX-512; the table is about 3× faster on AVX2, where the float casts still go through arrays. The table path is kept for k = 1 and `rem_pm` because it is the only one faster than the old code on both tiers.
 
 Open:
-- `lut_u8` reads two byte tables, so 128 reads per 64 lanes. A u16 table read would halve that.
+- ~~`lut_u8` reads two byte tables, so 128 reads per 64 lanes. A u16 table read would halve that.~~ DONE by #456 (Section 15): one `lookup_u16` per 64 lanes.
 - AVX2 `F32x16::cast_i32` is still a scalar loop. Its out-of-range semantics need a decision first.
 - NEON and wasm timings are not measured (correctness only).
 
@@ -344,3 +348,55 @@ ns per 64-lane step, 4096 steps, best of 30, two passes; AVX-512 default config,
 Finding: there is no crossover. With no carries, the sparse arm is a pure `add_pm` fold. Its polarity routing (same/opposite polarity, min/max, three blends) costs about 3× one `PmMac` routing step, before any escape.
 
 Consequence: an exact sum or MAC fold widens on every step, with `PmMac`, or `PmMacWide` when unbounded. `add_pm` stays the right word for one pairwise sum whose result is read in P×M form. It is not an accumulator. Bounds: §8 and `MAC_STEPS`.
+
+## Section 15: u16 gather for the division magic (#456, 2026-12-13)
+
+**Change.** `divrem_table` reads each lane's `⌈2^16/d⌉` once from a 256-entry u16 table with `U8x64::lookup_u16(&LookupU16)`, instead of two `lut_u8` byte reads. `LookupU16` is `#[repr(C, align(64))]` with two `u16` of padding after the 256 entries, so a 32-bit gather of entry 255 stays inside the type. Per backend: AVX-512 four `_mm512_i32gather_epi32` (scale 2) plus `vpmovdw`; AVX2 eight `_mm256_i32gather_epi32` plus a mask and `_mm256_packus_epi32` in byte order; AVX-only and scalar an indexed read; nightly `Simd::gather_or_default`. Results are unchanged: the 17 `mul_pm` tests, including the exhaustive `div_pm` oracle, pass on AVX-512, AVX2, AVX (qemu), x86-64-v2 (qemu), NEON (qemu) and nightly-simd.
+
+**Measured.** `div_pm` k = 1, the whole result passed through `black_box`, pinned to one core, 15 interleaved rounds, medians (scratch harness against a consumer crate; not the `examples/add_pm` harness of Sections 6 and 13, so the rows are not comparable across sections):
+
+| build | master before #456 | #456 |
+|---|---|---|
+| AVX-512, default codegen units | 75.7 ns | 43.1 ns |
+| AVX-512, `codegen-units=1` | 56.3 ns | 14.6 ns |
+| AVX2 (`config-v3`) | 60.4 ns | 39.9 ns |
+
+Stack stores/loads in the disassembled `div_pm` went from 12/13 to 3/2.
+
+**Two measurement lessons.**
+- A timing that consumes only `by_zero()` lets the compiler delete the quotient work; the "8.7 ns" figure seen once came from that. Time the whole result.
+- The gap between default codegen units and `codegen-units=1` (43 vs 15 ns) is code-unit outlining (rust-lang/rust#47745). It is a build-profile effect, not a kernel change; no profile was changed.
+
+**LUT9 (lab only, not shipped).** A u8 gather from a padded copy of the table, narrowed with `vpmovdb`, measured 0.161 vs 0.264 ns/byte for master `lut9` on AVX-512 and passed the `lut9` and odd-law tests. Not built for AVX2. Open: pad by copying per call, or a padded table type (Section 11, item 10). `lookup_u16` is not used for byte-valued tables. A byte-permute (`vpermb`) LUT9 variant is not pursued: a permute used as a table lookup is FACET STRIDE rule 1's forbidden shape.
+
+## Section 16: Widening sequences and ADD_MUL (2026-12-13, EXO-535 /012)
+
+**Question.** Which sequences that produce widened intermediates are already served by `PmMac` / `PmMacWide` / `PmMacSum`, which compose from them, and which genuinely need precision.
+
+Classes: A closed in U8+P; B needs only a carry mask; C the wide result itself is demanded; D the sum is wide but no individual product needs to be materialized.
+
+| Operation or sequence | Primitive | Class | ADD_MUL |
+|---|---|---|---|
+| NEG, ABS, ReLU, MIN/MAX, CLAMP, CMP, AVG, SHR, REM, DIV k = 1 / const | the `*_pm` words | A | n/a |
+| ADD/SUB, one pairwise result | `add_pm`, `sub_pm` | B | not an accumulator (Section 14) |
+| MUL/SQUARE when the product is read; DIV k > 1 | `mul_pm`, `square_pm`, `div_pm` | C | not needed |
+| Element-wise MAC, weighted sum (splatted weight), dot over 64 | `PmMac`, `PmMacSum::total` | D | already |
+| Dot over 256 (4 blocks), affine (`add_mul(c, +1)`), grouped (one `PmMac` per group, `merge`), matrix product (K ≤ `MAC_STEPS` per `PmMac`, else `PmMacWide`), degree-2 polynomial | compositions of the above | D | composable, no new word |
+| Positive/negative cancellation past i32 or u32 | split stripes, i64 at `finish` | D | built in |
+| Degree ≥ 3 polynomial, Horner | none | C | refused: an operand is already wide |
+| LUT9 (odd f) | `lut9` | A | not substitutable: nonlinear |
+| Terminal: `PmMacSum` → U8+P at a declared scale and rounding | none (scalar) | — | gap, parked (Section 11, item 9) |
+
+**Discriminating benchmark.** `examples/add_mul` (every arm equals a scalar i64 oracle before timing), pinned to one core, best of 30, two passes, 4096 steps of 64 lanes, ndarray master 9d459573:
+
+| arm | AVX-512 | AVX2 |
+|---|---|---|
+| A signed i32 | 5.15–5.18 | 14.49–14.58 |
+| B `PmMac` | 5.52–5.55 | 18.61–18.75 |
+| C u32 magnitude × polarity | 10.48–10.49 | 62.76–62.90 |
+| D `mul_pm` byte planes → tallies | 8.54–8.56 | 23.06–23.11 |
+| E scalar i64 | 32.4–32.6 | 429–462 |
+
+B against D is the ADD_MUL-versus-materialization question: 1.55× on AVX-512, 1.23× on AVX2. 50 % never-touched lanes changed nothing. This is one dependent chain per lane; an independent-throughput arm and an explicit 256-lane arm are not measured.
+
+**Consumers (all sibling checkouts, 2026-12-13).** In ndarray only `examples/` and `tests/` read `PmMac`. Outside it, one consumer: `lance-graph-tflite/examples/retrieve_resident.rs` (a lab example, exact cosine over 256-lane CNN feature columns). Other Codec9 users (XLOG `pm_ledger`, `pm-tile-fold-probe`, `exact-decimal-probe`, tflite resident activations) use `add_pm`, `max_pm` or `touched`. NNUE refused P×M (Section 8). Only arm D of `examples/add_mul` builds byte planes in order to sum them; no library or consumer path does.
