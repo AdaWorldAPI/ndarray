@@ -237,7 +237,7 @@ Timing, ns per 64 lanes, same host and setup as Section 6, two passes each:
 7. NEON/wasm timing on hardware (correctness only so far).
 8. LG bridge W5 (lance-graph).
 9. Terminal requantization of a `PmMacSum` back to P×M U8 under a declared rounding, with an exact saturation mask (Section 16). PARKED: one example-level consumer reads `PmMacSum`, and none writes a result back into Codec9 lanes. Defining it changes a public contract.
-10. LUT9 u8-gather arm: measured on AVX-512 only; AVX2 build and the table-padding decision (per-call padded copy vs a padded table type) are open (Section 15).
+10. ~~LUT9 u8-gather arm: measured on AVX-512 only; AVX2 build and the table-padding decision (per-call padded copy vs a padded table type) are open (Section 15).~~ DONE by #470 (Section 15): built and measured on AVX-512 and AVX2; padded table type `LookupU8`, with a plain `[u8; 256]` still accepted.
 
 ## Section 12: ADD_MUL (2026-12-05, after #445)
 
