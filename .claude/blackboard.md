@@ -1,3 +1,12 @@
+## 2026-12-26 — FEAT: `simd::gemm_f32_wide`, the f32 matrix product with exact products
+
+Branch `ccr-a86d1f2f-015t11`. For ONNX `Gemm` in lance-graph (maths here, ONNX names and rules there). Operator rule: keep all mantissa bits, `add_mul` instead of round trips, no `to_array`/heap where a strided read does.
+- An f32 x f32 product is exact in f64, so only the f64 additions round and the result is narrowed once. Fused and unfused steps give the same number: bit-identical on every backend. Transposes and a broadcast bias are strided views; scratch is on the stack.
+- ns per multiply-add against `matmul_f32_batched` (`examples/gemm_f32_wide_bench`, shared VM, two runs): AVX-512 1.1-2.3x, AVX2 0.9-3.3x. 2x is the lane-count floor when compute-bound. The first version was 1.5-4.2x: widening and broadcasting `a` inside the kernel loop was the cost, not the f64 sums.
+- Disables red: narrowing the sum to f32 each step; reading `c` at `beta == 0`; ignoring the panel offset in the column path.
+- Not changed: `backend::gemm_f32` and `matmul_f32_batched` still round in f32 at every step.
+- FINDING, half precision: `simd_half::{BF16x16,F16x16}::fma` narrows after every step. 4096 ones sum to 256 (BF16) and 2048 (F16). Per element 0.21 / 4.87 ns, against 0.13 / 0.12 ns for `cast_*_to_f32_batch` + `add_mul_f32`. `to_f32x16` returns `[f32; 16]`, not a register. An F16 product is always exact in f32; a BF16 product is unless it leaves f32's exponent range. OPEN: `add_mul` for BF16/F16 into an f32 accumulator, widening in register.
+
 ## 2026-12-17 — FEAT: PRESENCE STRIDE patterns (`simd_presence`, EXO-489 DTR-CC-040)
 
 Branch `claude/presence-stride-1797537000`. Operator ask: make "lane read with the presence plane that qualifies it, one AND in the same pass, no position list" a canonical pattern beside `simd_stride`, consumed by lance-graph's Quack, mask-risc and DR (`borrow_all_present`, `advance_lanes`), within lance-graph #2160 / #2332 / #2345.
