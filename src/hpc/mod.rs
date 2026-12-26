@@ -135,6 +135,9 @@ pub mod gemm_f32_wide;
 /// Einstein summation over f32 arrays with one final rounding: see the example
 /// on [`Einsum`](einsum_f32::Einsum).
 pub mod einsum_f32;
+/// Functions of one BF16, F16 or f32 value, rounded once. The example is on
+/// [`UnaryFn`](unary::UnaryFn).
+pub mod unary;
 /// Checked i64 arithmetic for shape computation (ONNX `Add`/`Sub`/`Mul`/`Div`/`Range` on int64).
 pub mod checked_i64;
 #[allow(missing_docs)]

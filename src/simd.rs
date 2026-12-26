@@ -636,6 +636,7 @@ pub use crate::simd_ops::{gemm_f64_tiled, gemm_f64_tiled_fma};
 // f32 in, f32 out, f64 accumulation: exact products, one narrowing.
 pub use crate::hpc::einsum_f32::{Einsum, EinsumError};
 pub use crate::hpc::gemm_f32_wide::{gemm_f32_wide, matmul_f32_batched_wide};
+pub use crate::hpc::unary::{LaneElement, UnaryFn};
 pub use crate::simd_soa::MultiLaneColumn;
 
 pub use crate::hpc::quantized::{
