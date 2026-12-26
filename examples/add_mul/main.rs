@@ -251,4 +251,48 @@ fn main() {
             println!("{name}: {best:.2} ns per step (best of 30), exact");
         }
     }
+    // 256-lane dot products: each row is 4 blocks (256 lanes), folded by an
+    // arm and summed over its 64 lanes, so a row costs 4 steps plus the arm's
+    // fixed finish. The long chain above hides that fixed cost; here it shows.
+    let rows = n / 4;
+    let (a, b) = (blocks(n, 0x1234_5678, 0), blocks(n, 0x8765_4321, 0));
+    let (ra, rb) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+    let dot = |f: Arm, x: &[Pm], y: &[Pm]| -> Option<i64> {
+        let (v, t) = f(x, y);
+        (t != 0).then(|| v.iter().sum())
+    };
+    let dot_b = |x: &[Pm], y: &[Pm]| PmMac::new(1.0).fold(x, y).finish().total();
+    let want: Vec<Option<i64>> = ra.iter().zip(rb).map(|(x, y)| dot(arm_e, x, y)).collect();
+    let got_b: Vec<Option<i64>> = ra.iter().zip(rb).map(|(x, y)| dot_b(x, y)).collect();
+    assert_eq!(got_b, want, "B PmMacSum::total is not exact on 256-lane dots");
+    println!("## 256-lane dot products: {rows} rows of 4 blocks, uniform magnitudes 0..255");
+    let arms: [(&str, Arm); 5] = [
+        ("A signed i32", arm_a),
+        ("B PmMac (pos/neg u32)", arm_b),
+        ("C u32 magnitude x polarity", arm_c),
+        ("D positional byte-plane tallies", arm_d),
+        ("E decode, scalar i64", arm_e),
+    ];
+    for (name, f) in arms {
+        let got: Vec<Option<i64>> = ra.iter().zip(rb).map(|(x, y)| dot(f, x, y)).collect();
+        assert_eq!(got, want, "{name} is not exact on 256-lane dots");
+        let mut best = f64::MAX;
+        for _ in 0..30 {
+            let t = Instant::now();
+            for (x, y) in black_box(ra).iter().zip(black_box(rb)) {
+                black_box(dot(f, x, y));
+            }
+            best = best.min(t.elapsed().as_nanos() as f64 / rows as f64);
+        }
+        println!("{name}: {best:.2} ns per 256-lane dot (best of 30), exact");
+    }
+    let mut best = f64::MAX;
+    for _ in 0..30 {
+        let t = Instant::now();
+        for (x, y) in black_box(ra).iter().zip(black_box(rb)) {
+            black_box(dot_b(x, y));
+        }
+        best = best.min(t.elapsed().as_nanos() as f64 / rows as f64);
+    }
+    println!("B PmMacSum::total (library dot): {best:.2} ns per 256-lane dot (best of 30), exact");
 }
