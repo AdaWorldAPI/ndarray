@@ -138,6 +138,12 @@ pub mod einsum_f32;
 /// Functions of one BF16, F16 or f32 value, rounded once. The example is on
 /// [`UnaryFn`](unary::UnaryFn).
 pub mod unary;
+/// Reductions over any axes, as one fold per output. The example is on
+/// [`ReduceFn`](reduce::ReduceFn).
+pub mod reduce;
+/// Operations that move or pick elements, for any element type. Each function
+/// has its example, such as [`tile`](tensor_ops::tile).
+pub mod tensor_ops;
 /// Checked i64 arithmetic for shape computation (ONNX `Add`/`Sub`/`Mul`/`Div`/`Range` on int64).
 pub mod checked_i64;
 #[allow(missing_docs)]

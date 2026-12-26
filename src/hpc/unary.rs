@@ -57,10 +57,19 @@ pub trait LaneElement: Copy + sealed::Sealed {
     /// Is some lane so close to a tie of this type that an error of 8 ULP could
     /// round it the wrong way?
     fn near_tie(v: F32x16) -> bool;
+    /// The nearest value of this type, ties to even.
+    fn nearest(v: f64) -> Self;
+    /// Is a product of two of these exact in f32?
+    const HALF: bool;
 }
 
 impl LaneElement for f32 {
     const ZERO: Self = 0.0;
+    const HALF: bool = false;
+    #[inline(always)]
+    fn nearest(v: f64) -> Self {
+        v as f32
+    }
     #[inline(always)]
     fn load(x: &[Self; 16]) -> F32x16 {
         F32x16::from_array(*x)
@@ -77,6 +86,11 @@ impl LaneElement for f32 {
 
 impl LaneElement for BF16 {
     const ZERO: Self = BF16::ZERO;
+    const HALF: bool = true;
+    #[inline(always)]
+    fn nearest(v: f64) -> Self {
+        BF16::from_f32_rounded(round_to_odd(v))
+    }
     #[inline(always)]
     fn load(x: &[Self; 16]) -> F32x16 {
         F32x16::from_array(x.map(BF16::to_f32))
@@ -97,6 +111,11 @@ impl LaneElement for BF16 {
 
 impl LaneElement for F16 {
     const ZERO: Self = F16::ZERO;
+    const HALF: bool = true;
+    #[inline(always)]
+    fn nearest(v: f64) -> Self {
+        F16::from_f32_rounded(round_to_odd(v))
+    }
     // In lanes, not through the batch casts: those save and restore the float
     // control register per call, which costs more than a block of most functions.
     #[inline(always)]
@@ -241,6 +260,13 @@ pub enum UnaryFn {
         /// The slope or scale named above.
         alpha: f32,
     },
+    /// `min(max(x, min), max)`; NaN stays NaN.
+    Clip {
+        /// The lower bound.
+        min: f32,
+        /// The upper bound, which wins where they cross.
+        max: f32,
+    },
     /// `x` above `alpha`, 0 elsewhere.
     ThresholdedRelu {
         /// The threshold.
@@ -278,7 +304,7 @@ impl UnaryFn {
             Acos {} Acosh {} Asin {} Asinh {} Atan {} Atanh {} Cosh {} Sinh {} Tan {} Log {} Reciprocal {}
             RoundTiesEven {} Sign {} Softplus {} Softsign {} Mish {} HardSwish {} Gelu {} GeluTanh {}
             Celu { alpha } Elu { alpha } LeakyRelu { alpha } Selu { alpha, gamma } Shrink { lambd, bias }
-            Swish { alpha } ThresholdedRelu { alpha }
+            Swish { alpha } Clip { min, max } ThresholdedRelu { alpha }
         }
     }
 
@@ -305,6 +331,11 @@ impl UnaryFn {
         chain: &[Self], x: ArrayView<'_, T, D>, out: ArrayViewMut<'_, T, D>,
     ) {
         run(chain, x, out, |v| chain.iter().fold(v, |v, f| f.eval(v)));
+    }
+
+    #[inline]
+    pub(crate) fn through<V: Lane>(chain: &[Self], v: V) -> V {
+        chain.iter().fold(v, |v, f| f.kernel(v))
     }
 
     /// One register through the function, for a caller that folds further.
@@ -429,6 +460,10 @@ impl UnaryFn {
                 let (p, low) = two_prod(-c(alpha), x);
                 over_one_plus_exp(x, p, low)
             }
+            Self::Clip { min, max } => {
+                let r = x.lt(c(min), c(min), x);
+                r.gt(c(max), c(max), r)
+            }
             Self::ThresholdedRelu { alpha } => x.or_nan(x.gt(c(alpha), x, zero)),
         }
     }
@@ -495,7 +530,7 @@ fn again(chain: &[UnaryFn], x: F32x16) -> F32x16 {
 }
 
 /// `v` if it is an f32, else the neighbour whose last bit is 1.
-fn round_to_odd(v: f64) -> f32 {
+pub(crate) fn round_to_odd(v: f64) -> f32 {
     let f = v as f32;
     if f64::from(f) == v || f.is_nan() {
         return f;
@@ -510,7 +545,7 @@ fn round_to_odd(v: f64) -> f32 {
 
 /// The register type a kernel runs on: `F32x16`, and `F64x8` where a rounding is
 /// close.
-trait Lane:
+pub(crate) trait Lane:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self> + Neg<Output = Self>
 {
     /// Has 53 significant bits, not 24: series need all their terms.
@@ -765,7 +800,7 @@ fn clamp_exp<V: Lane>(x: V) -> V {
 
 /// `e^(x + low)`, for a `low` that is small beside 1.
 #[inline(always)]
-fn exp<V: Lane>(x: V, low: V) -> V {
+pub(crate) fn exp<V: Lane>(x: V, low: V) -> V {
     let (k, p) = exp_parts(clamp_exp(x), low);
     x.lt(V::c(V::EXP_MIN), V::c(0.0), scale(k, p))
 }
@@ -1030,6 +1065,7 @@ mod tests {
                 _ => 0.0,
             }),
             (Swish { alpha: 1.1 }, |x| x / (1.0 + (-f64::from(1.1f32) * x).exp())),
+            (Clip { min: -1.25, max: 2.0 }, |x| if x.is_nan() { x } else { x.clamp(-1.25, 2.0) }),
             (ThresholdedRelu { alpha: 1.0 }, |x| if x > 1.0 || x.is_nan() { x } else { 0.0 }),
         ]
     }
