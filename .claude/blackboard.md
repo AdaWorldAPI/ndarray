@@ -1,3 +1,12 @@
+## 2026-12-26 — PERF: `gemm_f32_wide` tuned, plus `matmul_f32_batched_wide` (after #469)
+
+Branch `ccr-a86d1f2f-015t11`. Results are unchanged bit for bit; no threads, no heap.
+- Working memory sits on a 64-byte boundary. Off it, every AVX-512 load spans two cache lines: up to 2x slower, depending on where the stack happened to be. It is also cleared once per call instead of once per panel.
+- AVX-512 kernel 8 rows x 24 columns (was 6 x 16), panel depth 128 (was 256), narrower kernels for the last 8 or 16 columns.
+- Against the f32 `matmul_f32_batched`, one core, AVX-512 (`examples/gemm_f32_wide_bench`): 1.3-1.6x on transformer-sized products, 0.4-1.1x on one row, 2-3x on attention-head products (32 to 64 wide). Peak f64 is about half of peak f32 on one core, so large products stay above 1x.
+- REJECTED, measured: Rayon (operator: it defers folding; removed before the PR). `F64x8::from_array` / `[f32; 8]` chunks in place of slices: 2.2x instead of 1.4x. Larger blocks (KC 192/256, MC 512): no gain.
+- OPEN: ONNX `MatMul` stays on the f32 product. On MiniLM, batch 8, the exact one costs 17-29 % of the whole model; folding the element-wise chains around it has to pay for that first.
+
 ## 2026-12-26 — FEAT: `simd::gemm_f32_wide`, the f32 matrix product with exact products
 
 Branch `ccr-a86d1f2f-015t11`. For ONNX `Gemm` in lance-graph (maths here, ONNX names and rules there). Operator rule: keep all mantissa bits, `add_mul` instead of round trips, no `to_array`/heap where a strided read does.

@@ -12,6 +12,8 @@ fn main() {
         (64, 64, 64, false),
         (256, 256, 256, false),
         (128, 768, 768, false),
+        (128, 1536, 384, false),
+        (128, 128, 32, false),
     ] {
         let f = |i: usize, j: usize| ((i * 7 + j * 13) % 97) as f32 * 0.31 - 11.0;
         let a = Array2::from_shape_fn((m, k), |(i, j)| f(i, j));
