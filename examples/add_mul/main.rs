@@ -10,6 +10,8 @@
 //! - D: Abakus positional tallies: `mul_pm`'s byte planes summed into `u16`
 //!   tallies per sign, flushed into `u32` every 257 steps.
 //! - E: decode to `i64` per lane, scalar.
+//! - A4, B4: A and B over four interleaved chains (step i feeds chain i % 4),
+//!   combined at the end: throughput instead of one chain's latency.
 //!
 //! Every arm must equal an independent scalar oracle before its time is
 //! printed. Lab probe: nothing here is library API except arm B.
@@ -72,6 +74,51 @@ fn arm_a(a: &[Pm], b: &[Pm]) -> ([i64; 64], u64) {
 // ── B: the library ───────────────────────────────────────────────────────
 fn arm_b(a: &[Pm], b: &[Pm]) -> ([i64; 64], u64) {
     let s = PmMac::new(1.0).fold(a, b).finish();
+    let mut v = [0i64; 64];
+    for i in 0..64 {
+        v[i] = s.lane(i).unwrap_or(0);
+    }
+    (v, s.touched())
+}
+
+// ── A4 / B4: four independent chains, interleaved ───────────────────────
+// Step i feeds chain i % 4, so consecutive steps carry no dependency; the
+// chains are combined once at the end. Same result as A and B, but the
+// timing measures throughput rather than one chain's latency.
+fn arm_a4(a: &[Pm], b: &[Pm]) -> ([i64; 64], u64) {
+    let z = U32x16::splat(0);
+    let mut acc = [[z; 4]; 4];
+    let mut t = 0u64;
+    for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
+        let both = touched(x) & touched(y);
+        let neg = both & (x.pos ^ y.pos);
+        let p = stripes(x.mag, y.mag);
+        let sign = stripes1(U8x64::mask_blend(neg, U8x64::splat(0), U8x64::splat(1)));
+        let c = &mut acc[i % 4];
+        for k in 0..4 {
+            let m = z - sign[k];
+            c[k] = c[k] + ((p[k] ^ m) - m);
+        }
+        t |= both;
+    }
+    let mut v = [0i64; 64];
+    for k in 0..4 {
+        let s = (acc[0][k] + acc[1][k] + acc[2][k] + acc[3][k])
+            .reinterpret_as_i32x16(ReinterpretBits)
+            .to_array();
+        for j in 0..16 {
+            v[4 * j + STRIPE_BYTE[k]] = i64::from(s[j]);
+        }
+    }
+    (v, t)
+}
+
+fn arm_b4(a: &[Pm], b: &[Pm]) -> ([i64; 64], u64) {
+    let mut acc = [PmMac::new(1.0); 4];
+    for (i, (&x, &y)) in a.iter().zip(b).enumerate() {
+        acc[i % 4] = acc[i % 4].add_mul(x, y);
+    }
+    let s = acc[0].merge(acc[1]).merge(acc[2]).merge(acc[3]).finish();
     let mut v = [0i64; 64];
     for i in 0..64 {
         v[i] = s.lane(i).unwrap_or(0);
@@ -232,9 +279,11 @@ fn main() {
     for untouched in [0u64, 50] {
         let (a, b) = (blocks(n, 0x1234_5678, untouched), blocks(n, 0x8765_4321, untouched));
         let want = arm_e(&a, &b);
-        let arms: [(&str, Arm); 5] = [
+        let arms: [(&str, Arm); 7] = [
             ("A signed i32", arm_a),
+            ("A4 signed i32, 4 independent chains", arm_a4),
             ("B PmMac (pos/neg u32)", arm_b),
+            ("B4 PmMac, 4 independent chains + merge", arm_b4),
             ("C u32 magnitude x polarity", arm_c),
             ("D positional byte-plane tallies", arm_d),
             ("E decode, scalar i64", arm_e),
