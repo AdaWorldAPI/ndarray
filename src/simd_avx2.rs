@@ -3306,6 +3306,48 @@ impl U8x64 {
         (U16x32::from_slice(&out[..32]), U16x32::from_slice(&out[32..]))
     }
 
+    /// Looks up every byte in a 256-entry byte table: lane `i` of the result
+    /// is `table.entries()[self[i]]`.
+    ///
+    /// Eight `vpgatherdd` read the table at the positions the bytes hold.
+    /// Each 16 bytes are gathered as two groups, bytes 0..4 and 8..12, then
+    /// 4..8 and 12..16, so `vpackusdw` writes the 16 values in byte order;
+    /// `vpackuswb` then narrows them, and the low 8 bytes of each 128-bit
+    /// half are stored.
+    ///
+    /// ```
+    /// use ndarray::simd::{LookupU8, U8x64};
+    /// static T: LookupU8 = LookupU8::new([7; 256]);
+    /// assert_eq!(U8x64::splat(3).lookup_u8(&T).to_array(), [7; 64]);
+    /// ```
+    #[inline(always)]
+    pub fn lookup_u8(self, table: &crate::simd_stride::LookupU8) -> Self {
+        let mut out = [0u8; 64];
+        // SAFETY: AVX2 is a run-time precondition of this arm (see `U64x8::avx2_halves`).
+        // Every 4-byte source read lies inside the 64-byte `self.0` (offsets 0..=60);
+        // every 8-byte store lies inside the 64-byte `out`. Every gather index is a
+        // zero-extended byte, so each 4-byte table read at `base + index` ends at or
+        // before byte 258 of the table, which `LookupU8` pads to 259 bytes.
+        unsafe {
+            let base = table.gather_base().cast();
+            let low_byte = _mm256_set1_epi32(0xFF);
+            let src = self.0.as_ptr();
+            let indices = |at: usize| _mm_cvtepu8_epi32(_mm_cvtsi32_si128(src.add(at).cast::<i32>().read_unaligned()));
+            let gather = |a: usize, b: usize| {
+                let idx = _mm256_set_m128i(indices(b), indices(a));
+                _mm256_and_si256(_mm256_i32gather_epi32::<1>(base, idx), low_byte)
+            };
+            for step in 0..4 {
+                let at = step * 16;
+                let words = _mm256_packus_epi32(gather(at, at + 8), gather(at + 4, at + 12));
+                let bytes = _mm256_packus_epi16(words, words);
+                _mm_storel_epi64(out.as_mut_ptr().add(at).cast(), _mm256_castsi256_si128(bytes));
+                _mm_storel_epi64(out.as_mut_ptr().add(at + 8).cast(), _mm256_extracti128_si256::<1>(bytes));
+            }
+        }
+        Self(out)
+    }
+
     /// The low four bits of every byte, `x & 0x0F`.
     ///
     /// ```

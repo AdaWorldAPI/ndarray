@@ -54,6 +54,21 @@ impl U8x64 {
         (read(0), read(32))
     }
 
+    /// Looks up every byte in a 256-entry byte table: lane `i` of the result
+    /// is `table.entries()[self[i]]`.
+    ///
+    /// One `core::simd` gather; every byte is a valid index.
+    ///
+    /// ```
+    /// use ndarray::simd::{LookupU8, U8x64};
+    /// static T: LookupU8 = LookupU8::new([7; 256]);
+    /// assert_eq!(U8x64::splat(3).lookup_u8(&T).to_array(), [7; 64]);
+    /// ```
+    #[inline(always)]
+    pub fn lookup_u8(self, table: &crate::simd_stride::LookupU8) -> Self {
+        Self(Simd::gather_or_default(table.entries(), self.0.cast::<usize>()))
+    }
+
     /// The low four bits of every byte, `x & 0x0F`.
     ///
     /// ```

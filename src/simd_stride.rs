@@ -6,8 +6,9 @@
 //! assembled from shuffles and masks (CLAUDE.md, FACET STRIDE).
 //!
 //! This module holds the reusable forms of that shape: [`lut_u8`] for a
-//! plain byte table over slices, [`LookupU16`] for a byte-indexed `u16` table
-//! read without leaving the register ([`crate::simd::U8x64::lookup_u16`]),
+//! plain byte table over slices, [`LookupU16`] and [`LookupU8`] for
+//! byte-indexed tables read without leaving the register
+//! ([`crate::simd::U8x64::lookup_u16`], [`crate::simd::U8x64::lookup_u8`]),
 //! and [`lut9`] for an odd function over a canonical DR512
 //! lane (u8 magnitude plus ONE presence/polarity plane: P=0,M=0 is "never
 //! touched", not a second sign), so callers do not
@@ -138,6 +139,109 @@ impl LookupU16 {
     }
 }
 
+/// A 256-entry byte table read by [`U8x64::lookup_u8`]: one entry per byte
+/// value.
+///
+/// x86 has no byte gather: the narrowest gather reads 4 bytes per lane. The
+/// lookup therefore reads every entry with a 4-byte load at `index` and keeps
+/// the low byte, so the table carries three zero bytes after the 256 real
+/// ones. Entry 255's load then ends inside the table. Build tables with
+/// [`LookupU8::new`] in a `static`, so a lookup reads the table where it sits
+/// and nothing is copied per call.
+///
+/// [`U8x64::lookup_u8`]: crate::simd::U8x64::lookup_u8
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::simd::{LookupU8, U8x64};
+///
+/// static HALVES: LookupU8 = LookupU8::new({
+///     let mut t = [0u8; 256];
+///     let mut i = 0;
+///     while i < 256 {
+///         t[i] = (i / 2) as u8;
+///         i += 1;
+///     }
+///     t
+/// });
+///
+/// assert_eq!(U8x64::splat(201).lookup_u8(&HALVES).to_array(), [100; 64]);
+/// ```
+#[derive(Clone, Debug)]
+#[repr(C, align(64))]
+pub struct LookupU8 {
+    entries: [u8; 256],
+    // Keeps the 4-byte read of entry 255 inside the table; never read as a value.
+    pad: [u8; 3],
+}
+
+impl LookupU8 {
+    /// Wraps `entries`, where `entries[b]` is the value looked up for byte `b`.
+    ///
+    /// ```
+    /// use ndarray::simd::LookupU8;
+    ///
+    /// let mut entries = [0u8; 256];
+    /// entries[10] = 99;
+    /// let table = LookupU8::new(entries);
+    /// assert_eq!(table.entries()[10], 99);
+    /// ```
+    pub const fn new(entries: [u8; 256]) -> Self {
+        Self { entries, pad: [0; 3] }
+    }
+
+    /// The 256 values, indexed by byte.
+    ///
+    /// ```
+    /// use ndarray::simd::LookupU8;
+    ///
+    /// let table = LookupU8::new(core::array::from_fn(|b| (255 - b) as u8));
+    /// assert_eq!(table.entries()[255], 0);
+    /// assert_eq!(table.entries().len(), 256);
+    /// ```
+    pub fn entries(&self) -> &[u8; 256] {
+        &self.entries
+    }
+
+    /// Base address for the backends' 4-byte gathers: entry `b` starts at
+    /// byte `b`. Derived from the whole table, not from `entries`, so the
+    /// read of entry 255 may extend into the padding.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn gather_base(&self) -> *const u8 {
+        (self as *const Self).cast()
+    }
+}
+
+/// A table [`lut9`] accepts: a [`LookupU8`], read where it sits, or a plain
+/// `[u8; 256]`, copied once per call into a [`LookupU8`] on the stack.
+///
+/// The trait is sealed; it exists so existing callers that pass
+/// `&[u8; 256]` keep compiling while a `static` [`LookupU8`] avoids the
+/// per-call copy.
+pub trait Lut9Table: sealed::Sealed {
+    #[doc(hidden)]
+    fn with_lookup<R>(&self, f: impl FnOnce(&LookupU8) -> R) -> R;
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::LookupU8 {}
+    impl Sealed for [u8; 256] {}
+}
+
+impl Lut9Table for LookupU8 {
+    fn with_lookup<R>(&self, f: impl FnOnce(&LookupU8) -> R) -> R {
+        f(self)
+    }
+}
+
+impl Lut9Table for [u8; 256] {
+    fn with_lookup<R>(&self, f: impl FnOnce(&LookupU8) -> R) -> R {
+        f(&LookupU8::new(*self))
+    }
+}
+
 // ────────────────────────────────────────────────────────────────────────
 // Canonical DR512: P=0,M=0 is -0/NaN/NEVER TOUCHED.
 // P=0,M>0 is negative; P=1,M=0 is valid +0; P=1,M>0 is positive.
@@ -152,12 +256,16 @@ impl LookupU16 {
 /// (P=1,M=0), including input -0.4 quantized to zero. Never infer
 /// authorization or alpha-claim from these bits.
 ///
+/// The table maps the magnitude only; the polarity plane passes through. It
+/// is either a plain `[u8; 256]`, copied once per call into a [`LookupU8`],
+/// or a [`LookupU8`] (best in a `static`), read where it sits.
+///
 /// # Panics
-/// If `table[0] != 0` or input/output slices are too short.
+/// If the table's entry 0 is not 0, or input/output slices are too short.
 ///
 /// # Examples
 /// ```
-/// use ndarray::simd::lut9;
+/// use ndarray::simd::{lut9, LookupU8};
 /// let table: [u8; 256] = core::array::from_fn(|m| (m / 2) as u8);
 /// let magnitudes = [10u8, 10, 1, 0]; // +10,-10,-1,+0
 /// let presences = [0b1001u64]; // bit 1 means positive
@@ -166,14 +274,25 @@ impl LookupU16 {
 /// lut9(&magnitudes, &presences, &table, &mut output, &mut out_presences);
 /// assert_eq!(output, [5, 5, 0, 0]);
 /// assert_eq!(out_presences[0], 0b1101); // -1 rounded to valid +0
+///
+/// // The same table, padded once and read without a per-call copy.
+/// let padded = LookupU8::new(table);
+/// lut9(&magnitudes, &presences, &padded, &mut output, &mut out_presences);
+/// assert_eq!((output, out_presences[0]), ([5, 5, 0, 0], 0b1101));
 /// ```
-pub fn lut9(
-    magnitudes: &[u8], presences: &[u64], table: &[u8; 256], out_magnitudes: &mut [u8], out_presences: &mut [u64],
+pub fn lut9<T: Lut9Table>(
+    magnitudes: &[u8], presences: &[u64], table: &T, out_magnitudes: &mut [u8], out_presences: &mut [u64],
+) {
+    table.with_lookup(|table| lut9_with(magnitudes, presences, table, out_magnitudes, out_presences));
+}
+
+fn lut9_with(
+    magnitudes: &[u8], presences: &[u64], table: &LookupU8, out_magnitudes: &mut [u8], out_presences: &mut [u64],
 ) {
     use crate::simd::U8x64;
     let n = magnitudes.len();
     let words = n.div_ceil(64);
-    assert_eq!(table[0], 0, "lut9: an odd function maps 0 to 0, so table[0] must be 0");
+    assert_eq!(table.entries()[0], 0, "lut9: an odd function maps 0 to 0, so table[0] must be 0");
     assert!(out_magnitudes.len() >= n, "lut9: out_magnitudes holds {} rows, need {n}", out_magnitudes.len());
     assert!(presences.len() >= words, "lut9: presences holds {} words, need {words}", presences.len());
     assert!(
@@ -181,13 +300,13 @@ pub fn lut9(
         "lut9: out_presences holds {} words, need {words}",
         out_presences.len()
     );
-    let fill = |chunk: &[u8; 64], out: &mut [u8; 64]| lut_u8(chunk, table, out);
     let zero = U8x64::splat(0);
     let (in_chunks, tail) = magnitudes.as_chunks::<64>();
     let (out_chunks, out_tail) = out_magnitudes[..n].as_chunks_mut::<64>();
     for (w, (chunk, out)) in in_chunks.iter().zip(out_chunks).enumerate() {
-        fill(chunk, out);
-        let (m, r) = (U8x64::from_array(*chunk), U8x64::from_array(*out));
+        let m = U8x64::from_array(*chunk);
+        let r = m.lookup_u8(table);
+        r.copy_to_slice(out);
         // Only a nonzero input that rounded to zero is canonicalized.
         // Pre-existing P=0,M=0 (never touched) must remain P=0.
         out_presences[w] = presences[w] | (r.cmpeq_mask(zero) & !m.cmpeq_mask(zero));
@@ -196,10 +315,9 @@ pub fn lut9(
     if !tail.is_empty() {
         let mut padded = [0u8; 64];
         padded[..tail.len()].copy_from_slice(tail);
-        let mut looked_up = [0u8; 64];
-        fill(&padded, &mut looked_up);
-        out_tail.copy_from_slice(&looked_up[..tail.len()]);
-        let (m, r) = (U8x64::from_array(padded), U8x64::from_array(looked_up));
+        let m = U8x64::from_array(padded);
+        let r = m.lookup_u8(table);
+        out_tail.copy_from_slice(&r.to_array()[..tail.len()]);
         out_presences[w] =
             (presences[w] | (r.cmpeq_mask(zero) & !m.cmpeq_mask(zero))) & crate::simd_masking_ops::live64(tail.len());
         w += 1;
@@ -364,6 +482,67 @@ mod tests {
         let (lo, hi) = U8x64::splat(255).lookup_u16(&t);
         assert_eq!(lo.to_array(), [0xBEEF; 32]);
         assert_eq!(hi.to_array(), [0xBEEF; 32]);
+    }
+
+    // Every entry distinct from its neighbours, so an off-by-one read shows.
+    static SCRAMBLED_U8: LookupU8 = LookupU8::new({
+        let mut t = [0u8; 256];
+        let mut i = 0;
+        while i < 256 {
+            t[i] = (i * 167 + 13) as u8;
+            i += 1;
+        }
+        t
+    });
+
+    #[test]
+    fn lookup_u8_reads_every_byte_value_at_every_lane() {
+        use crate::simd::U8x64;
+        let e = SCRAMBLED_U8.entries();
+        // Four rotations put every byte value 0..=255 at every one of the 64 lanes.
+        for shift in 0..256usize {
+            let bytes: [u8; 64] = core::array::from_fn(|i| ((i * 4 + shift) % 256) as u8);
+            let got = U8x64::from_array(bytes).lookup_u8(&SCRAMBLED_U8).to_array();
+            let want: [u8; 64] = core::array::from_fn(|i| e[usize::from(bytes[i])]);
+            assert_eq!(got, want, "shift {shift}");
+        }
+    }
+
+    #[test]
+    fn lookup_u8_index_255_is_the_last_entry_not_the_padding() {
+        use crate::simd::U8x64;
+        let mut entries = [0u8; 256];
+        entries[255] = 0xEF;
+        entries[254] = 0x12;
+        let t = LookupU8::new(entries);
+        assert_eq!(U8x64::splat(255).lookup_u8(&t).to_array(), [0xEF; 64]);
+    }
+
+    #[test]
+    fn lut9_gives_the_same_answer_for_a_padded_and_a_plain_table() {
+        let plain: [u8; 256] = core::array::from_fn(|m| (m * 7 / 9) as u8);
+        let padded = LookupU8::new(plain);
+        let mut s = 0x2545_F491_4F6C_DD1Du64;
+        for n in [0usize, 1, 63, 64, 65, 200, 1000] {
+            let mags: Vec<u8> = (0..n)
+                .map(|_| (lut9_xorshift(&mut s) & 0xFF) as u8)
+                .collect();
+            let pres: Vec<u64> = (0..n.div_ceil(64)).map(|_| lut9_xorshift(&mut s)).collect();
+            let (mut a, mut ap) = (vec![0u8; n], vec![0u64; n.div_ceil(64)]);
+            let (mut b, mut bp) = (vec![0u8; n], vec![0u64; n.div_ceil(64)]);
+            lut9(&mags, &pres, &plain, &mut a, &mut ap);
+            lut9(&mags, &pres, &padded, &mut b, &mut bp);
+            assert_eq!((&a, &ap), (&b, &bp), "n = {n}");
+            assert_eq!((a, ap), lut9_reference(&mags, &pres, &plain), "n = {n}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "table[0] must be 0")]
+    fn lut9_refuses_a_padded_table_that_moves_zero() {
+        let mut entries = [0u8; 256];
+        entries[0] = 1;
+        lut9(&[0u8; 4], &[0u64], &LookupU8::new(entries), &mut [0u8; 4], &mut [0u64]);
     }
 
     #[test]

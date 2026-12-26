@@ -237,7 +237,7 @@ Timing, ns per 64 lanes, same host and setup as Section 6, two passes each:
 7. NEON/wasm timing on hardware (correctness only so far).
 8. LG bridge W5 (lance-graph).
 9. Terminal requantization of a `PmMacSum` back to P×M U8 under a declared rounding, with an exact saturation mask (Section 16). PARKED: one example-level consumer reads `PmMacSum`, and none writes a result back into Codec9 lanes. Defining it changes a public contract.
-10. LUT9 u8-gather arm: measured on AVX-512 only; AVX2 build and the table-padding decision (per-call padded copy vs a padded table type) are open (Section 15).
+10. ~~LUT9 u8-gather arm: measured on AVX-512 only; AVX2 build and the table-padding decision (per-call padded copy vs a padded table type) are open (Section 15).~~ DONE by #470 (Section 15): built and measured on AVX-512 and AVX2; padded table type `LookupU8`, with a plain `[u8; 256]` still accepted.
 
 ## Section 12: ADD_MUL (2026-12-05, after #445)
 
@@ -351,7 +351,7 @@ Consequence: an exact sum or MAC fold widens on every step, with `PmMac`, or `Pm
 
 ## Section 15: u16 gather for the division magic (#456, 2026-12-13)
 
-**Change.** `divrem_table` reads each lane's `⌈2^16/d⌉` once from a 256-entry u16 table with `U8x64::lookup_u16(&LookupU16)`, instead of two `lut_u8` byte reads. `LookupU16` is `#[repr(C, align(64))]` with two `u16` of padding after the 256 entries, so a 32-bit gather of entry 255 stays inside the type. Per backend: AVX-512 four `_mm512_i32gather_epi32` (scale 2) plus `vpmovdw`; AVX2 eight `_mm256_i32gather_epi32` plus a mask and `_mm256_packus_epi32` in byte order; AVX-only and scalar an indexed read; nightly `Simd::gather_or_default`. Results are unchanged: the 17 `mul_pm` tests, including the exhaustive `div_pm` oracle, pass on AVX-512, AVX2, AVX (qemu), x86-64-v2 (qemu), NEON (qemu) and nightly-simd.
+**Change.** `divrem_table` reads each lane's `⌈2^16/d⌉` once from a 256-entry u16 table with `U8x64::lookup_u16(&LookupU16)`, instead of two `lut_u8` byte reads. The magic is defined only for `d` in `2..=255`: the table holds 0 for `d = 0` (quotient 0; the caller handles it, and `div_pm` reports it in `by_zero`), and for `d = 1`, where `⌈2^16/1⌉ = 65 536` does not fit a `u16`, it also holds 0 and `divrem_table` blends the dividend back in as the quotient. `LookupU16` is `#[repr(C, align(64))]` with two `u16` of padding after the 256 entries, so a 32-bit gather of entry 255 stays inside the type. Per backend: AVX-512 four `_mm512_i32gather_epi32` (scale 2) plus `vpmovdw`; AVX2 eight `_mm256_i32gather_epi32` plus a mask and `_mm256_packus_epi32` in byte order; AVX-only and scalar an indexed read; nightly `Simd::gather_or_default`. Results are unchanged: the 17 `mul_pm` tests, including the exhaustive `div_pm` oracle, pass on AVX-512, AVX2, AVX (qemu), x86-64-v2 (qemu), NEON (qemu) and nightly-simd.
 
 **Measured.** `div_pm` k = 1, the whole result passed through `black_box`, pinned to one core, 15 interleaved rounds, medians (scratch harness against a consumer crate; not the `examples/add_pm` harness of Sections 6 and 13, so the rows are not comparable across sections):
 
@@ -367,7 +367,16 @@ Stack stores/loads in the disassembled `div_pm` went from 12/13 to 3/2.
 - A timing that consumes only `by_zero()` lets the compiler delete the quotient work; the "8.7 ns" figure seen once came from that. Time the whole result.
 - The gap between default codegen units and `codegen-units=1` (43 vs 15 ns) is code-unit outlining (rust-lang/rust#47745). It is a build-profile effect, not a kernel change; no profile was changed.
 
-**LUT9 (lab only, not shipped).** A u8 gather from a padded copy of the table, narrowed with `vpmovdb`, measured 0.161 vs 0.264 ns/byte for master `lut9` on AVX-512 and passed the `lut9` and odd-law tests. Not built for AVX2. Open: pad by copying per call, or a padded table type (Section 11, item 10). `lookup_u16` is not used for byte-valued tables. A byte-permute (`vpermb`) LUT9 variant is not pursued: a permute used as a table lookup is FACET STRIDE rule 1's forbidden shape.
+**LUT9 (#470).** `lut9` reads each 64-byte block with `U8x64::lookup_u8(&LookupU8)`: a 256-entry byte table with three zero bytes after it, since x86's narrowest gather reads 4 bytes and entry 255's read would otherwise run past the table. AVX-512 uses four `vpgatherdd` (scale 1) and `vpmovdb`; AVX2 eight `vpgatherdd` with `lookup_u16`'s index grouping, then `vpackusdw` and `vpackuswb`, so no byte permute is needed; AVX and scalar an indexed read; nightly `Simd::gather_or_default`. `lut9` takes a sealed `Lut9Table`: a `LookupU8` is read where it sits, and a plain `[u8; 256]` is copied once per call into a `LookupU8`, so existing callers are unchanged. The polarity plane is untouched; the table maps only the magnitude. Measured, ns/byte, pinned, 11 interleaved rounds, medians:
+
+| tier | input | before #470 | plain `[u8; 256]` | `LookupU8` |
+|---|---|---|---|---|
+| AVX-512 | 256 bytes | 0.347 | 0.225 | 0.212 |
+| AVX-512 | 65 536 bytes | 0.310 | 0.190 | 0.189 |
+| AVX2 | 256 bytes | 0.333 | 0.235 | 0.221 |
+| AVX2 | 65 536 bytes | 0.304 | 0.203 | 0.203 |
+
+The per-call copy costs about 6 % on a 256-byte input and nothing measurable at 65 536 bytes. `lookup_u16` is not used for byte-valued tables. A byte-permute (`vpermb`) LUT9 variant is not pursued: a permute used as a table lookup is FACET STRIDE rule 1's forbidden shape.
 
 ## Section 16: Widening sequences and ADD_MUL (2026-12-13, EXO-535 /012)
 
