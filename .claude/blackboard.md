@@ -1,3 +1,11 @@
+## 2026-12-26 — FEAT: `range_i32_via_to_mask`, an ordered predicate through an index lane
+
+`index[i] < table.len() && lo <= table[index[i]] <= hi`, packed as a mask: the ordered sibling of `eq_u32_via_to_mask`. One inclusive range is every ordered comparison with a constant, so there is one word instead of five. An index that names no entry is in no range, so the complement is not "outside the range". Scalar for the same reason as its sibling (the address is data). Full overwrite, tail and surplus cleared.
+
+Consumer: lance-graph Cypher, a `WHERE` on a node reached by a hop (D-CDF-3A). Today only equality can be read through a foreign key there.
+
+Tests: row-at-a-time reference at 7 lengths and 8 ranges with a third of the indices out of range; empty table; short buffer. Parity `0xD41`.
+
 ## 2026-12-26 — PERF: `gemm_f32_wide` tuned, plus `matmul_f32_batched_wide` (after #469)
 
 Branch `ccr-a86d1f2f-015t11`. Results are unchanged bit for bit; no threads, no heap.
