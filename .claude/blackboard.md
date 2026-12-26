@@ -8,6 +8,7 @@ Branch `ccr-a86d1f2f-015t11`. Maths here, ONNX names and defaults in lance-graph
 - REJECTED: f64 lanes for everything (first draft; twice the registers for bits BF16 drops). Batch F16 casts per block: they save and restore MXCSR per call, 3x slower than converting in lanes.
 - NOT REUSED: `linalg::activations_ext` GELU/Mish (its `erf` is off by up to 1.5e-7), `loss::log_sum_exp_row` (f32 rounding per step). `PowerSums`/ANOVA are integer; `ReduceFn` is the float counterpart of the same fold.
 - NEXT: a mixed 16-bit lane in `hpc::abakus`: F16 where the value fits, BF16 where it overflows, one carry bit per lane saying which (the Codec9 carry, for the width of the exponent).
+  Operator, same day: the same carry for i64 in f64 lanes. An f64 holds 53 bits and an i64 needs 63 plus the sign, so 10 carry bits per lane catch what overflows. Both are one design: a lane, and the carry that says how it is wider.
 
 ## 2026-12-26 — FEAT: `range_i32_via_to_mask`, an ordered predicate through an index lane
 
