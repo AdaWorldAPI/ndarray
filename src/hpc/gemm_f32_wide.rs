@@ -34,7 +34,7 @@ const MC: usize = 96;
 /// The kernel's working memory. On a 64-byte boundary, so that no register
 /// load spans two cache lines (measured: up to twice as slow when they do).
 #[repr(C, align(64))]
-struct Scratch {
+pub(crate) struct Scratch {
     /// Widened columns of `b`: `panel[p][j]`.
     panel: [[f64; NR]; KC],
     /// Running sums: `acc[i][j]`.
@@ -44,12 +44,42 @@ struct Scratch {
 }
 
 impl Scratch {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             panel: [[0.0; NR]; KC],
             acc: [[0.0; NR]; MC],
             rows: [[0.0; KC]; MR],
         }
+    }
+}
+
+/// What the kernel reads and writes: f32, or f64 for an intermediate result.
+pub(crate) trait Element: Copy + Default {
+    /// The same value in f64.
+    fn wide(self) -> f64;
+    /// The nearest value of this type.
+    fn narrow(v: f64) -> Self;
+}
+
+impl Element for f32 {
+    #[inline(always)]
+    fn wide(self) -> f64 {
+        f64::from(self)
+    }
+    #[inline(always)]
+    fn narrow(v: f64) -> Self {
+        v as f32
+    }
+}
+
+impl Element for f64 {
+    #[inline(always)]
+    fn wide(self) -> f64 {
+        self
+    }
+    #[inline(always)]
+    fn narrow(v: f64) -> Self {
+        v
     }
 }
 
@@ -130,9 +160,9 @@ pub fn matmul_f32_batched_wide(lhs: ArrayView3<'_, f32>, rhs: ArrayView3<'_, f32
 }
 
 /// The product itself, on checked shapes.
-fn product(
-    alpha: f64, a: ArrayView2<'_, f32>, b: ArrayView2<'_, f32>, beta: f64, c: Option<ArrayView2<'_, f32>>,
-    mut out: ArrayViewMut2<'_, f32>, scratch: &mut Scratch,
+pub(crate) fn product<A: Element, B: Element, O: Element>(
+    alpha: f64, a: ArrayView2<'_, A>, b: ArrayView2<'_, B>, beta: f64, c: Option<ArrayView2<'_, f32>>,
+    mut out: ArrayViewMut2<'_, O>, scratch: &mut Scratch,
 ) {
     let ((m, k), n) = (a.dim(), b.ncols());
     let Scratch { panel, acc, rows } = scratch;
@@ -146,9 +176,9 @@ fn product(
                 pack(&b, p0, j0, jb, &mut panel[..pb]);
                 let (panel, acc) = (&panel[..pb], &mut acc[..ib]);
                 match jb.div_ceil(8) {
-                    1 => tile::<1>(&a, i0, p0, panel, acc, rows),
-                    2 => tile::<2>(&a, i0, p0, panel, acc, rows),
-                    _ => tile::<W>(&a, i0, p0, panel, acc, rows),
+                    1 => tile::<A, 1>(&a, i0, p0, panel, acc, rows),
+                    2 => tile::<A, 2>(&a, i0, p0, panel, acc, rows),
+                    _ => tile::<A, W>(&a, i0, p0, panel, acc, rows),
                 }
             }
             for (i, row) in acc[..ib].iter().enumerate() {
@@ -157,12 +187,12 @@ fn product(
                     Some(c) => {
                         let c = c.slice(s![i0 + i, j0..j0 + jb]);
                         for ((d, &s), &c) in dst.iter_mut().zip(row).zip(c) {
-                            *d = mul_add_f64(alpha, s, beta * f64::from(c)) as f32;
+                            *d = O::narrow(mul_add_f64(alpha, s, beta * f64::from(c)));
                         }
                     }
                     None => {
                         for (d, &s) in dst.iter_mut().zip(row) {
-                            *d = (alpha * s + 0.0) as f32;
+                            *d = O::narrow(alpha * s + 0.0);
                         }
                     }
                 }
@@ -175,7 +205,7 @@ fn product(
 /// `b` is contiguous. Lanes past `jb` are left as they were; their sums are
 /// never read.
 #[inline(always)]
-fn pack(b: &ArrayView2<'_, f32>, p0: usize, j0: usize, jb: usize, panel: &mut [[f64; NR]]) {
+fn pack<T: Element>(b: &ArrayView2<'_, T>, p0: usize, j0: usize, jb: usize, panel: &mut [[f64; NR]]) {
     if jb == NR && b.strides()[1] == 1 {
         for (p, dst) in panel.iter_mut().enumerate() {
             widen(b.row(p0 + p), j0, dst);
@@ -187,12 +217,12 @@ fn pack(b: &ArrayView2<'_, f32>, p0: usize, j0: usize, jb: usize, panel: &mut [[
         match col.as_slice() {
             Some(col) => {
                 for (dst, &v) in panel.iter_mut().zip(&col[p0..]) {
-                    dst[j] = f64::from(v);
+                    dst[j] = v.wide();
                 }
             }
             None => {
                 for (p, dst) in panel.iter_mut().enumerate() {
-                    dst[j] = f64::from(col[p0 + p]);
+                    dst[j] = col[p0 + p].wide();
                 }
             }
         }
@@ -201,16 +231,16 @@ fn pack(b: &ArrayView2<'_, f32>, p0: usize, j0: usize, jb: usize, panel: &mut [[
 
 /// `dst[t] = src[at + t]`, widened (exact).
 #[inline(always)]
-fn widen(src: ArrayView1<'_, f32>, at: usize, dst: &mut [f64]) {
+fn widen<T: Element>(src: ArrayView1<'_, T>, at: usize, dst: &mut [f64]) {
     match src.as_slice() {
         Some(src) => {
             for (d, &v) in dst.iter_mut().zip(&src[at..]) {
-                *d = f64::from(v);
+                *d = v.wide();
             }
         }
         None => {
             for (t, d) in dst.iter_mut().enumerate() {
-                *d = f64::from(src[at + t]);
+                *d = src[at + t].wide();
             }
         }
     }
@@ -218,36 +248,41 @@ fn widen(src: ArrayView1<'_, f32>, at: usize, dst: &mut [f64]) {
 
 /// Add one panel's products to `acc`, for its first `8 * V` columns.
 #[inline(always)]
-fn tile<const V: usize>(
-    a: &ArrayView2<'_, f32>, i0: usize, p0: usize, panel: &[[f64; NR]], acc: &mut [[f64; NR]],
-    rows: &mut [[f64; KC]; MR],
+fn tile<T: Element, const V: usize>(
+    a: &ArrayView2<'_, T>, i0: usize, p0: usize, panel: &[[f64; NR]], acc: &mut [[f64; NR]], rows: &mut [[f64; KC]; MR],
 ) {
     let mut i = 0;
     while i + MR <= acc.len() {
-        accumulate::<V, MR>(a, i0 + i, p0, panel, &mut acc[i..], rows);
+        accumulate::<T, V, MR>(a, i0 + i, p0, panel, &mut acc[i..], rows);
         i += MR;
     }
     while i + 2 <= acc.len() {
-        accumulate::<V, 2>(a, i0 + i, p0, panel, &mut acc[i..], rows);
+        accumulate::<T, V, 2>(a, i0 + i, p0, panel, &mut acc[i..], rows);
         i += 2;
     }
     if i < acc.len() {
-        accumulate::<V, 1>(a, i0 + i, p0, panel, &mut acc[i..], rows);
+        accumulate::<T, V, 1>(a, i0 + i, p0, panel, &mut acc[i..], rows);
     }
 }
 
-/// `acc[r] += Σ_p a[i + r, p0 + p] * panel[p]` for `R` rows, the sums staying
-/// in registers for the whole panel.
+/// `acc[r] += Σ_p a[i + r, p0 + p] * panel[p]` for `R` rows.
 #[inline(always)]
-fn accumulate<const V: usize, const R: usize>(
-    a: &ArrayView2<'_, f32>, i: usize, p0: usize, panel: &[[f64; NR]], acc: &mut [[f64; NR]],
-    rows: &mut [[f64; KC]; MR],
+fn accumulate<T: Element, const V: usize, const R: usize>(
+    a: &ArrayView2<'_, T>, i: usize, p0: usize, panel: &[[f64; NR]], acc: &mut [[f64; NR]], rows: &mut [[f64; KC]; MR],
 ) {
     // Widened once, ahead of the loop, so each step broadcasts from memory.
     for (r, dst) in rows[..R].iter_mut().enumerate() {
         widen(a.row(i + r), p0, &mut dst[..panel.len()]);
     }
-    let rows: &[[f64; KC]; R] = rows.first_chunk().expect("R <= MR");
+    let rows = rows.first_chunk().expect("R <= MR");
+    let acc = acc.first_chunk_mut().expect("R rows are left");
+    kernel::<V, R>(rows, panel, acc);
+}
+
+/// `acc[r] += Σ_p rows[r][p] * panel[p]`, the sums staying in registers for the
+/// whole panel. All f64, and compiled once for every element type.
+#[inline(never)]
+fn kernel<const V: usize, const R: usize>(rows: &[[f64; KC]; R], panel: &[[f64; NR]], acc: &mut [[f64; NR]; R]) {
     let mut sum: [[F64x8; V]; R] =
         core::array::from_fn(|r| core::array::from_fn(|v| F64x8::from_slice(&acc[r][8 * v..])));
     for (p, col) in panel.iter().enumerate().take(KC) {
