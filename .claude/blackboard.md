@@ -4753,3 +4753,11 @@ Loose ends: `OwnedRepr` is a plain `Vec<A>`, so `f32` arrays are 4-byte
 aligned while every SIMD backend uses unaligned loads (0 aligned load/store
 intrinsics in src/). An aligned-allocator `OwnedRepr` is the candidate; it
 needs a split-load benchmark first, never a claim.
+
+## 2026-12-26 — `simd::Einsum`: f32 Einstein summation, rounded once (branch ccr-a86d1f2f-015t11)
+
+- `src/hpc/einsum_f32.rs`. Operands become strided views over one list of axes (diagonal = added strides); a contraction runs on the `gemm_f32_wide` kernel. A copy is made only where a group's axes are not evenly spaced. With three or more operands the intermediates are f64.
+- Donor: equation syntax and left-to-right order from Burn's `burn-einsum`. Its execution (permute, reshape, matmul, permute per step) was not taken.
+- The gemm kernel is generic over f32/f64. Doing only that made it 2 to 9 % slower, because every element type got its own copy of the inner loop. The loop is now one non-generic `kernel` (`#[inline(never)]`), at the old speed within noise.
+- Measured on an AVX-512 host: `bhqd,bhkd->bhqk` costs the same as `matmul_f32_batched_wide` on a transposed operand. Swapping the factors for a narrow result was slower for 1 to 9 columns, so it is not done.
+- Loose end: `bi,bi->b` runs one dot product at a time and does not vectorize over `b`.
