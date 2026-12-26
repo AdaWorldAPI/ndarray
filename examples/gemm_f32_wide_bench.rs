@@ -1,6 +1,6 @@
 //! `gemm_f32_wide` (exact f64 products) against the f32 `matmul_f32_batched`.
 //! Prints ns per multiply-add; best of 9 interleaved rounds.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", feature = "std"))]
 fn main() {
     use ndarray::{Array2, Axis};
     use std::hint::black_box;
@@ -50,5 +50,5 @@ fn main() {
         );
     }
 }
-#[cfg(not(target_arch = "x86_64"))]
+#[cfg(not(all(target_arch = "x86_64", feature = "std")))]
 fn main() {}
