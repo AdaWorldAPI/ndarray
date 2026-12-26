@@ -712,6 +712,35 @@ impl U8x64 {
         }
     }
 
+    /// Looks up every byte in a 256-entry byte table: lane `i` of the result
+    /// is `table.entries()[self[i]]`.
+    ///
+    /// The lookup does not leave the register: four `vpgatherdd` read the
+    /// table at the positions the bytes hold, and `vpmovdb` keeps the low byte
+    /// of each 4-byte read.
+    ///
+    /// ```
+    /// use ndarray::simd::{LookupU8, U8x64};
+    /// static T: LookupU8 = LookupU8::new([7; 256]);
+    /// assert_eq!(U8x64::splat(3).lookup_u8(&T).to_array(), [7; 64]);
+    /// ```
+    #[inline(always)]
+    pub fn lookup_u8(self, table: &crate::simd_stride::LookupU8) -> Self {
+        // SAFETY: avx512f is compiled in on this arm. Every index is a
+        // zero-extended byte (0..=255), so each 4-byte read at `base + index`
+        // ends at or before byte 258 of the table, which `LookupU8` pads to
+        // 259 bytes; `gather_base` is derived from the whole table.
+        unsafe {
+            let base = table.gather_base().cast();
+            let bytes = |q: __m128i| _mm512_cvtepi32_epi8(_mm512_i32gather_epi32::<1>(_mm512_cvtepu8_epi32(q), base));
+            let join =
+                |a: __m128i, b: __m128i| _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(bytes(a)), bytes(b));
+            let lo = join(_mm512_castsi512_si128(self.0), _mm512_extracti32x4_epi32::<1>(self.0));
+            let hi = join(_mm512_extracti32x4_epi32::<2>(self.0), _mm512_extracti32x4_epi32::<3>(self.0));
+            Self(_mm512_inserti64x4::<1>(_mm512_castsi256_si512(lo), hi))
+        }
+    }
+
     /// The low four bits of every byte, `x & 0x0F`.
     ///
     /// ```
