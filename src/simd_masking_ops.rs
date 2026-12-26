@@ -3372,6 +3372,76 @@ pub fn eq_u32_via_to_mask(index: &[u32], table: &[u32], v: u32, out_words: &mut 
     }
 }
 
+/// Packs `index[i] < table.len() && lo <= table[index[i]] <= hi` into
+/// `out_words`, one bit per row `i < index.len()`, LSB-first: a signed
+/// inclusive range test evaluated **through an index lane**, the ordered
+/// sibling of [`eq_u32_via_to_mask`].
+///
+/// One range is every ordered comparison with a constant: `> t` is
+/// `t + 1 ..= i32::MAX` (empty at `t == i32::MAX`), `>= t` is `t ..= i32::MAX`,
+/// `< t` and `<= t` mirror them, and `== v` is `v ..= v`. `lo > hi` is the
+/// empty range and matches nothing.
+///
+/// **An out-of-range index is FALSE**, as in [`mask_gather_u32`]: it names no
+/// entry of `table`, so it is in no range. The complement of the result
+/// therefore holds those rows; a caller that wants `outside the range` tests
+/// the two outer ranges instead.
+///
+/// `out_words` is **fully overwritten**: bits past `index.len()` and surplus
+/// words are written `0`.
+///
+/// # Vectorisation
+///
+/// Scalar, like its sibling: the address read from `table` comes from another
+/// array. Cost is `O(index.len())`. No row's result is branched on: an
+/// out-of-range address is redirected to entry 0 by a select and its bit is
+/// cleared.
+///
+/// # Panics
+///
+/// Panics if `out_words.len() < index.len().div_ceil(64)`.
+///
+/// # Examples
+///
+/// ```
+/// use ndarray::simd::range_i32_via_to_mask;
+///
+/// // rows resolve to 40, -5, nothing (index 7), 41
+/// let index = [0u32, 1, 7, 2];
+/// let table = [40i32, -5, 41];
+/// let mut out = [u64::MAX]; // dirty tail must be overwritten
+/// range_i32_via_to_mask(&index, &table, i32::MIN, 40, &mut out); // <= 40
+/// assert_eq!(out[0], 0b0011);
+/// range_i32_via_to_mask(&index, &table, 41, i32::MAX, &mut out); // > 40
+/// assert_eq!(out[0], 0b1000);
+/// ```
+#[inline]
+pub fn range_i32_via_to_mask(index: &[u32], table: &[i32], lo: i32, hi: i32, out_words: &mut [u64]) {
+    let n = index.len();
+    let words = mask_words_for(n);
+    assert!(
+        out_words.len() >= words,
+        "range_i32_via_to_mask: out_words.len()={} < required {}",
+        out_words.len(),
+        words
+    );
+    out_words.fill(0);
+    // Every index is out of range, and entry 0 does not exist to fall back to.
+    if table.is_empty() {
+        return;
+    }
+    for (rows, out_word) in index.chunks(64).zip(out_words.iter_mut()) {
+        let mut acc = 0u64;
+        for (lane, &addr) in rows.iter().enumerate() {
+            let addr = addr as usize;
+            let ok = addr < table.len();
+            let v = table[if ok { addr } else { 0 }];
+            acc |= u64::from(ok & (v >= lo) & (v <= hi)) << lane;
+        }
+        *out_word = acc;
+    }
+}
+
 /// Carry of [`masked_key_run_count_u32`] across calls: the key of the run
 /// that is open at the end of the last call, and whether that run has
 /// already seen a selected element. Two scalar fields, O(1) and
@@ -9353,6 +9423,62 @@ mod tests {
         let table = [0u32];
         let mut out = [0u64; 1];
         eq_u32_via_to_mask(&idx, &table, 0, &mut out);
+    }
+
+    // ── range_i32_via_to_mask ──
+
+    /// Row by row, every length around a word boundary, every kind of range:
+    /// each edge of `i32`, one value, an inner range, and the empty one.
+    #[test]
+    fn range_i32_via_to_mask_matches_a_row_at_a_time_reading() {
+        let table = [i32::MIN, -7, -1, 0, 1, 7, i32::MAX];
+        let ranges = [
+            (i32::MIN, i32::MAX),
+            (i32::MIN, -1),
+            (0, i32::MAX),
+            (-1, 1),
+            (7, 7),
+            (i32::MIN, i32::MIN),
+            (i32::MAX, i32::MAX),
+            (1, 0),
+        ];
+        let mut seed = 0x5EED_0000_1234_5678u64;
+        for n in [0usize, 1, 63, 64, 65, 130, 1000] {
+            // about a third of the indices name no entry
+            let mut index: Vec<u32> = (0..n).map(|_| (splitmix(&mut seed) % 10) as u32).collect();
+            if let Some(last) = index.last_mut() {
+                *last = u32::MAX;
+            }
+            for (lo, hi) in ranges {
+                let mut out = vec![u64::MAX; n.div_ceil(64) + 2]; // dirty, over-long
+                range_i32_via_to_mask(&index, &table, lo, hi, &mut out);
+                let want: Vec<bool> = index
+                    .iter()
+                    .map(|&k| table.get(k as usize).is_some_and(|v| (lo..=hi).contains(v)))
+                    .collect();
+                let mut words = bits_to_words(&want);
+                words.resize(out.len(), 0);
+                assert_eq!(out, words, "n={n} {lo}..={hi}");
+                if n >= 63 {
+                    let kept = want.iter().filter(|&&b| b).count();
+                    assert_eq!(kept == 0, lo > hi, "n={n} {lo}..={hi}: vacuous");
+                    assert!(kept < n);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn range_i32_via_to_mask_over_an_empty_table_matches_nothing() {
+        let mut out = [u64::MAX; 1];
+        range_i32_via_to_mask(&[0, 1, 2], &[], i32::MIN, i32::MAX, &mut out);
+        assert_eq!(out, [0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "out_words.len()")]
+    fn range_i32_via_to_mask_rejects_short_out_buffer() {
+        range_i32_via_to_mask(&[0; 65], &[0], 0, 0, &mut [0u64; 1]);
     }
 
     // ── 2026-09-13 additions: the closed comparison family, complement/xor/

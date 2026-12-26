@@ -930,6 +930,7 @@ pub use crate::simd_masking_ops::{
     not_nan_f64_to_mask,
     presence_nan_mismatches_f32,
     presence_nan_mismatches_f64,
+    range_i32_via_to_mask,
     sum_i32_at,
     ternary_match_strided16_to_mask,
     ternary_match_strided_to_mask,
