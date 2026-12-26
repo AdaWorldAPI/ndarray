@@ -367,7 +367,16 @@ Stack stores/loads in the disassembled `div_pm` went from 12/13 to 3/2.
 - A timing that consumes only `by_zero()` lets the compiler delete the quotient work; the "8.7 ns" figure seen once came from that. Time the whole result.
 - The gap between default codegen units and `codegen-units=1` (43 vs 15 ns) is code-unit outlining (rust-lang/rust#47745). It is a build-profile effect, not a kernel change; no profile was changed.
 
-**LUT9 (lab only, not shipped).** A u8 gather from a padded copy of the table, narrowed with `vpmovdb`, measured 0.161 vs 0.264 ns/byte for master `lut9` on AVX-512 and passed the `lut9` and odd-law tests. Not built for AVX2. Open: pad by copying per call, or a padded table type (Section 11, item 10). `lookup_u16` is not used for byte-valued tables. A byte-permute (`vpermb`) LUT9 variant is not pursued: a permute used as a table lookup is FACET STRIDE rule 1's forbidden shape.
+**LUT9 (#470).** `lut9` reads each 64-byte block with `U8x64::lookup_u8(&LookupU8)`: a 256-entry byte table with three zero bytes after it, since x86's narrowest gather reads 4 bytes and entry 255's read would otherwise run past the table. AVX-512 uses four `vpgatherdd` (scale 1) and `vpmovdb`; AVX2 eight `vpgatherdd` with `lookup_u16`'s index grouping, then `vpackusdw` and `vpackuswb`, so no byte permute is needed; AVX and scalar an indexed read; nightly `Simd::gather_or_default`. `lut9` takes a sealed `Lut9Table`: a `LookupU8` is read where it sits, and a plain `[u8; 256]` is copied once per call into a `LookupU8`, so existing callers are unchanged. The polarity plane is untouched; the table maps only the magnitude. Measured, ns/byte, pinned, 11 interleaved rounds, medians:
+
+| tier | input | before #470 | plain `[u8; 256]` | `LookupU8` |
+|---|---|---|---|---|
+| AVX-512 | 256 bytes | 0.347 | 0.225 | 0.212 |
+| AVX-512 | 65 536 bytes | 0.310 | 0.190 | 0.189 |
+| AVX2 | 256 bytes | 0.333 | 0.235 | 0.221 |
+| AVX2 | 65 536 bytes | 0.304 | 0.203 | 0.203 |
+
+The per-call copy costs about 6 % on a 256-byte input and nothing measurable at 65 536 bytes. `lookup_u16` is not used for byte-valued tables. A byte-permute (`vpermb`) LUT9 variant is not pursued: a permute used as a table lookup is FACET STRIDE rule 1's forbidden shape.
 
 ## Section 16: Widening sequences and ADD_MUL (2026-12-13, EXO-535 /012)
 
