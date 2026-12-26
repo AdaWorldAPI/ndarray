@@ -248,7 +248,7 @@ pub enum UnaryFn {
         /// The outer scale.
         gamma: f32,
     },
-    /// `x + bias` below `-lambd`, `x - bias` above `lambd`, 0 between.
+    /// `x + bias` below `-lambd`, `x - bias` above `lambd`, 0 elsewhere (NaN too).
     Shrink {
         /// Half the width of the zero band.
         lambd: f32,
@@ -267,7 +267,7 @@ pub enum UnaryFn {
         /// The upper bound, which wins where they cross.
         max: f32,
     },
-    /// `x` above `alpha`, 0 elsewhere.
+    /// `x` above `alpha`, 0 elsewhere (NaN too).
     ThresholdedRelu {
         /// The threshold.
         alpha: f32,
@@ -330,12 +330,16 @@ impl UnaryFn {
     pub fn apply_chain<T: LaneElement, D: Dimension>(
         chain: &[Self], x: ArrayView<'_, T, D>, out: ArrayViewMut<'_, T, D>,
     ) {
-        run(chain, x, out, |v| chain.iter().fold(v, |v, f| f.eval(v)));
+        run(chain, x, out, |v| mapped(chain, v));
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn through<V: Lane>(chain: &[Self], v: V) -> V {
-        chain.iter().fold(v, |v, f| f.kernel(v))
+        if chain.is_empty() {
+            v
+        } else {
+            mapped(chain, v)
+        }
     }
 
     /// One register through the function, for a caller that folds further.
@@ -350,7 +354,7 @@ impl UnaryFn {
     /// ```
     #[inline]
     pub fn eval(&self, v: F32x16) -> F32x16 {
-        self.kernel(v)
+        mapped(&[*self], v)
     }
 
     #[inline(always)]
@@ -454,7 +458,7 @@ impl UnaryFn {
             }
             Self::Shrink { lambd, bias } => {
                 let r = x.gt(c(lambd), x - c(bias), zero);
-                x.or_nan(x.lt(-c(lambd), x + c(bias), r))
+                x.lt(-c(lambd), x + c(bias), r)
             }
             Self::Swish { alpha } => {
                 let (p, low) = two_prod(-c(alpha), x);
@@ -464,7 +468,7 @@ impl UnaryFn {
                 let r = x.lt(c(min), c(min), x);
                 r.gt(c(max), c(max), r)
             }
-            Self::ThresholdedRelu { alpha } => x.or_nan(x.gt(c(alpha), x, zero)),
+            Self::ThresholdedRelu { alpha } => x.gt(c(alpha), x, zero),
         }
     }
 }
@@ -472,47 +476,61 @@ impl UnaryFn {
 /// `sqrt(8 / π)`.
 const GELU_C1: f64 = SQRT_2 * FRAC_2_SQRT_PI;
 
-/// Every element through `f`, 16 at a time: over the slice where both arrays run
-/// through memory alike, else read and written along the last axis in place.
+/// Every element through `f`: over the slice where both arrays run through memory
+/// alike, else along the last axis, a buffer at a time.
 #[inline(always)]
 fn run<T: LaneElement, D: Dimension>(
     chain: &[UnaryFn], x: ArrayView<'_, T, D>, mut out: ArrayViewMut<'_, T, D>, f: impl Fn(F32x16) -> F32x16,
 ) {
+    const N: usize = 128;
     assert_eq!(x.shape(), out.shape(), "x and out have different shapes");
-    let block = |b: &[T; 16]| {
-        let x = T::load(b);
-        let y = f(x);
-        T::store(if T::near_tie(y) { again(chain, x) } else { y })
-    };
     if x.strides() == out.strides() {
         if let (Some(xs), Some(ys)) = (x.as_slice_memory_order(), out.as_slice_memory_order_mut()) {
-            let ((xc, xr), (yc, yr)) = (xs.as_chunks::<16>(), ys.as_chunks_mut::<16>());
-            for (x, y) in xc.iter().zip(yc) {
-                *y = block(x);
-            }
-            if !xr.is_empty() {
-                let mut buf = [T::ZERO; 16];
-                buf[..xr.len()].copy_from_slice(xr);
-                yr.copy_from_slice(&block(&buf)[..xr.len()]);
-            }
-            return;
+            return blocks(chain, xs, ys, &f);
         }
     }
     let last = Axis(x.ndim() - 1);
     Zip::from(x.lanes(last))
         .and(out.lanes_mut(last))
         .for_each(|x, mut y| {
-            for i in (0..x.len()).step_by(16) {
-                let n = (x.len() - i).min(16);
-                let mut buf = [T::ZERO; 16];
-                for (b, j) in buf[..n].iter_mut().zip(i..) {
+            for i in (0..x.len()).step_by(N) {
+                let n = (x.len() - i).min(N);
+                let (mut from, mut to) = ([T::ZERO; N], [T::ZERO; N]);
+                for (b, j) in from[..n].iter_mut().zip(i..) {
                     *b = x[j];
                 }
-                for (r, j) in block(&buf)[..n].iter().zip(i..) {
+                blocks(chain, &from[..n], &mut to[..n], &f);
+                for (r, j) in to[..n].iter().zip(i..) {
                     y[j] = *r;
                 }
             }
         });
+}
+
+/// 16 elements at a time through `f`. Not inlined, and one block body for the
+/// full blocks and the tail: `f` is large, and each copy is compiled per function
+/// and element type.
+#[inline(never)]
+fn blocks<T: LaneElement>(chain: &[UnaryFn], xs: &[T], ys: &mut [T], f: &impl Fn(F32x16) -> F32x16) {
+    let (xc, xr) = xs.as_chunks::<16>();
+    let (yc, yr) = ys.as_chunks_mut::<16>();
+    let mut tail = [T::ZERO; 16];
+    tail[..xr.len()].copy_from_slice(xr);
+    for i in 0..xs.len().div_ceil(16) {
+        let x = T::load(xc.get(i).unwrap_or(&tail));
+        let y = f(x);
+        let y = T::store(if T::near_tie(y) { again(chain, x) } else { y });
+        match yc.get_mut(i) {
+            Some(to) => *to = y,
+            None => yr.copy_from_slice(&y[..yr.len()]),
+        }
+    }
+}
+
+/// One register through a chain. The only copy of all kernels per register type.
+#[inline(never)]
+fn mapped<V: Lane>(chain: &[UnaryFn], v: V) -> V {
+    chain.iter().fold(v, |v, f| f.kernel(v))
 }
 
 /// The block in f64, rounded to odd: no lane is a tie of a 16-bit type unless the
@@ -523,7 +541,7 @@ fn again(chain: &[UnaryFn], x: F32x16) -> F32x16 {
     let x = x.to_array();
     let half = |at: usize| {
         let v = F64x8::from_array(core::array::from_fn(|i| f64::from(x[at + i])));
-        chain.iter().fold(v, |v, f| f.kernel(v)).to_array()
+        mapped(chain, v).to_array()
     };
     let (lo, hi) = (half(0), half(8));
     F32x16::from_array(core::array::from_fn(|i| round_to_odd(if i < 8 { lo[i] } else { hi[i - 8] })))
@@ -1061,12 +1079,11 @@ mod tests {
             (Shrink { lambd: 0.5, bias: 0.25 }, |x| match x {
                 _ if x < -0.5 => x + 0.25,
                 _ if x > 0.5 => x - 0.25,
-                _ if x.is_nan() => x,
                 _ => 0.0,
             }),
             (Swish { alpha: 1.1 }, |x| x / (1.0 + (-f64::from(1.1f32) * x).exp())),
             (Clip { min: -1.25, max: 2.0 }, |x| if x.is_nan() { x } else { x.clamp(-1.25, 2.0) }),
-            (ThresholdedRelu { alpha: 1.0 }, |x| if x > 1.0 || x.is_nan() { x } else { 0.0 }),
+            (ThresholdedRelu { alpha: 1.0 }, |x| if x > 1.0 { x } else { 0.0 }),
         ]
     }
 

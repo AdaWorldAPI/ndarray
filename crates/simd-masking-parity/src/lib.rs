@@ -63,11 +63,11 @@ use ndarray::simd::{
     presence_nan_mismatches_f64, range_i32_via_to_mask, sum_i32_at, ternary_match_strided16_to_mask,
     ternary_match_strided_to_mask, ternary_match_u32_to_mask, ternary_match_u32_to_mask_under,
     ternary_match_u64_to_mask, ternary_match_u64_to_mask_under, ternlog, F32x16, F64x8, I16x32, I32x16, I8x16, I8x64,
-    KeyRunCarry, MortonDir, U32x16, U64x8, U8x16,
+    KeyRunCarry, LaneElement, MortonDir, U32x16, U64x8, U8x16, UnaryFn,
 };
 
 /// Number of check groups [`run`] executes (for the log line only).
-pub const CHECKS: usize = 27;
+pub const CHECKS: usize = 28;
 
 /// The wasm export: identical to [`run`], `extern "C"` so `run.mjs` can call it.
 #[no_mangle]
@@ -84,7 +84,7 @@ pub fn run() -> u32 {
         check_f64x8_compare, check_i8x16_u8x16_lanes, check_care_match16, check_narrow_ladder,
         check_mul_add_single_rounding, check_fixedpoint_requant, check_nan_presence_bijection,
         check_sql_null_predicates, check_lut9, check_lut_u8, check_position_folds, check_count_set_at,
-        check_ieee_bit_exact, check_widen_i8,
+        check_ieee_bit_exact, check_widen_i8, check_unary_fn,
     ];
     for g in groups {
         if let Err(code) = g() {
@@ -3572,6 +3572,75 @@ pub fn ieee_digest() -> Result<u64, u32> {
 fn check_ieee_bit_exact() -> Result<(), u32> {
     if ieee_digest()? != IEEE_GOLDEN {
         return Err(0xC4FF);
+    }
+    Ok(())
+}
+
+/// Digest of [`check_unary_fn`]; the same on every realization.
+pub const UNARY_GOLDEN: u64 = 0x3537_DEE8_E821_71EA;
+
+/// Every `UnaryFn` over every BF16 and F16 value and over 65,536 `f32` values.
+/// The 16-bit results are correctly rounded and the `f32` ones are made of
+/// single IEEE operations, so one constant holds everywhere. NaN counts as one
+/// value, whatever its payload.
+pub fn unary_digest() -> u64 {
+    use ndarray::hpc::quantized::{BF16, F16};
+    use UnaryFn::*;
+    const ALL: [UnaryFn; 28] = [
+        Acos,
+        Acosh,
+        Asin,
+        Asinh,
+        Atan,
+        Atanh,
+        Cosh,
+        Sinh,
+        Tan,
+        Log,
+        Reciprocal,
+        RoundTiesEven,
+        Sign,
+        Softplus,
+        Softsign,
+        Mish,
+        HardSwish,
+        Gelu,
+        GeluTanh,
+        Celu { alpha: 1.3 },
+        Elu { alpha: 0.7 },
+        LeakyRelu { alpha: 0.01 },
+        Selu {
+            alpha: 1.673_263_2,
+            gamma: 1.050_701,
+        },
+        Shrink { lambd: 0.5, bias: 0.25 },
+        Swish { alpha: 1.1 },
+        Clip { min: -1.25, max: 2.0 },
+        ThresholdedRelu { alpha: 1.0 },
+        Swish { alpha: 1.0 },
+    ];
+    fn fold<T: LaneElement>(h: &mut Fnv, x: Vec<T>, bits: fn(T) -> u64, nan: fn(T) -> bool) {
+        let x = ndarray::Array1::from(x);
+        let mut y = x.clone();
+        for f in ALL {
+            f.apply(x.view(), y.view_mut());
+            for &v in &y {
+                h.word(if nan(v) { u64::MAX } else { bits(v) });
+            }
+        }
+    }
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    let all = 0..=u16::MAX;
+    fold(&mut h, all.clone().map(BF16).collect(), |v| v.0.into(), |v| v.to_f32().is_nan());
+    fold(&mut h, all.clone().map(F16).collect(), |v| v.0.into(), |v| v.to_f32().is_nan());
+    let spread = |b: u16| f32::from_bits(u32::from(b) << 16 | u32::from(b).wrapping_mul(40_503) & 0xffff);
+    fold(&mut h, all.map(spread).collect(), |v| v.to_bits().into(), f32::is_nan);
+    h.0
+}
+
+fn check_unary_fn() -> Result<(), u32> {
+    if unary_digest() != UNARY_GOLDEN {
+        return Err(0xE00);
     }
     Ok(())
 }

@@ -2162,6 +2162,16 @@ impl U32x16 {
     }
 }
 
+/// Lane-wise wrapping difference (`vsubq_u32`).
+#[cfg(target_arch = "aarch64")]
+impl core::ops::Sub for U32x16 {
+    type Output = Self;
+    #[inline(always)]
+    fn sub(self, r: Self) -> Self {
+        Self([self.0[0].sub(r.0[0]), self.0[1].sub(r.0[1]), self.0[2].sub(r.0[2]), self.0[3].sub(r.0[3])])
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 impl core::ops::Add for U32x16 {
     type Output = Self;

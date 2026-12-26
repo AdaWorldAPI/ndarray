@@ -138,6 +138,12 @@ impl F64x8 {
         super::u_word_types::U64x8(self.0.to_bits())
     }
 
+    /// Reinterprets raw IEEE-754 bits as lanes (inverse of `to_bits`).
+    #[inline(always)]
+    pub fn from_bits(bits: super::u_word_types::U64x8) -> Self {
+        Self(core_f64x8::from_bits(bits.0))
+    }
+
     // ── Comparisons → mask ─────────────────────────────────────────
 
     /// Per-lane `==`.

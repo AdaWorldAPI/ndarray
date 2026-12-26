@@ -212,7 +212,7 @@ pub mod wasm32_simd {
         /// Fused multiply-add, rounded once (see the module notes on FMA).
         #[inline(always)]
         pub fn mul_add(self, b: Self, c: Self) -> Self {
-            #[inline(always)]
+            #[inline]
             fn madd(a: v128, b: v128, c: v128) -> v128 {
                 // Lanes 2..4 moved down so `promote_low` reaches them.
                 let up = |v: v128| i64x2_shuffle::<1, 1>(v, v);
@@ -633,7 +633,9 @@ pub mod wasm32_simd {
         /// Fused multiply-add, rounded once (see the module notes on FMA).
         #[inline(always)]
         pub fn mul_add(self, b: Self, c: Self) -> Self {
-            #[inline(always)]
+            // Not inlined: the emulation is long, and a polynomial copied it into
+            // every step (rustc needed 8.9 GB for the kernels of `hpc::unary`).
+            #[inline(never)]
             fn madd(a: v128, b: v128, c: v128) -> v128 {
                 let in_range = |x: v128, lo: f64, hi: f64| {
                     let m = f64x2_abs(x);
@@ -1680,6 +1682,15 @@ pub mod wasm32_simd {
                 let b = v128_and(rhs.0[k].0, low32);
                 U64x2(i64x2_mul(a, b))
             }))
+        }
+    }
+
+    /// Lane-wise wrapping difference (`i32x4.sub`).
+    impl core::ops::Sub for U32x16 {
+        type Output = Self;
+        #[inline(always)]
+        fn sub(self, r: Self) -> Self {
+            Self([0, 1, 2, 3].map(|i| U32x4(u32x4_sub(self.0[i].0, r.0[i].0))))
         }
     }
 
