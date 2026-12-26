@@ -53,6 +53,13 @@ pub struct Einsum {
 }
 
 /// Why an equation, or operands for it, are refused.
+///
+/// ```
+/// use ndarray::simd::{Einsum, EinsumError};
+/// let e = Einsum::parse("i,i->").unwrap();
+/// let sizes = EinsumError::Size { operand: 1, sizes: [2, 3] };
+/// assert_eq!(e.output_shape(&[&[2], &[3]]), Err(sizes));
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EinsumError {
@@ -124,22 +131,35 @@ struct Bound {
 
 impl Einsum {
     /// Parse an equation.
+    ///
+    /// ```
+    /// use ndarray::simd::{Einsum, EinsumError};
+    /// assert!(Einsum::parse("...ij, ...jk -> ...ik").is_ok());
+    /// assert_eq!(Einsum::parse("ij->k"), Err(EinsumError::UnknownOutput('k')));
+    /// ```
     pub fn parse(equation: &str) -> Result<Self, EinsumError> {
-        let (lhs, rhs) = match equation.split_once("->") {
-            Some((l, r)) => (l, Some(r)),
-            None => (equation, None),
+        // With their positions, for the errors.
+        let text: Vec<(usize, u8)> = equation
+            .bytes()
+            .enumerate()
+            .filter(|c| c.1 != b' ')
+            .collect();
+        let arrow = text
+            .windows(2)
+            .position(|w| (w[0].1, w[1].1) == (b'-', b'>'));
+        let (lhs, rhs) = match arrow {
+            Some(i) => (&text[..i], Some(&text[i + 2..])),
+            None => (&text[..], None),
         };
-        let mut inputs = Vec::new();
-        let mut at = 0;
-        for t in lhs.split(',') {
-            inputs.push(term(t, at)?);
-            at += t.len() + 1;
-        }
+        let inputs = lhs
+            .split(|c| c.1 == b',')
+            .map(term)
+            .collect::<Result<Vec<_>, _>>()?;
         let count = |l: u8| inputs.iter().flatten().filter(|&&x| x == l).count();
         let dots = count(ELLIPSIS) > 0;
         let output = match rhs {
             Some(r) => {
-                let out = term(r, lhs.len() + 2)?;
+                let out = term(r)?;
                 for (i, &l) in out.iter().enumerate().filter(|(_, &l)| l != ELLIPSIS) {
                     if count(l) == 0 {
                         return Err(EinsumError::UnknownOutput(l.into()));
@@ -162,6 +182,11 @@ impl Einsum {
 
     /// How many axes the ellipsis of this operand stands for at this rank;
     /// `None` without an ellipsis, or if the rank is too small.
+    ///
+    /// ```
+    /// let e = ndarray::simd::Einsum::parse("...ij,j->...i").unwrap();
+    /// assert_eq!((e.ellipsis_rank(0, 5), e.ellipsis_rank(1, 1)), (Some(3), None));
+    /// ```
     pub fn ellipsis_rank(&self, operand: usize, rank: usize) -> Option<usize> {
         let t = self.inputs.get(operand)?;
         t.contains(&ELLIPSIS)
@@ -238,6 +263,11 @@ impl Einsum {
     }
 
     /// The output shape for operands of these shapes.
+    ///
+    /// ```
+    /// let e = ndarray::simd::Einsum::parse("bij,bjk->bik").unwrap();
+    /// assert_eq!(e.output_shape(&[&[8, 2, 3], &[8, 3, 4]]), Ok(vec![8, 2, 4]));
+    /// ```
     pub fn output_shape(&self, shapes: &[&[usize]]) -> Result<Vec<usize>, EinsumError> {
         let mut b = self.bind(shapes)?;
         b.sizes.truncate(b.kept);
@@ -245,9 +275,20 @@ impl Einsum {
     }
 
     /// Evaluate. The result has standard layout.
+    ///
+    /// ```
+    /// use ndarray::{arr1, simd::Einsum};
+    /// let x = arr1(&[1e8f32, 1.0, -1e8]).into_dyn();
+    /// // The sum is f64, so the 1 is not lost.
+    /// assert_eq!(Einsum::parse("i->").unwrap().eval(&[x.view()]).unwrap().sum(), 1.0);
+    /// ```
     pub fn eval(&self, operands: &[ArrayViewD<'_, f32>]) -> Result<ArrayD<f32>, EinsumError> {
         let shapes: Vec<&[usize]> = operands.iter().map(|o| o.shape()).collect();
         let Bound { axes, sizes, kept } = self.bind(&shapes)?;
+        if sizes[kept..].contains(&0) {
+            // A sum of no terms, whatever the operands hold.
+            return Ok(ArrayD::zeros(IxDyn(&sizes[..kept])));
+        }
         let terms: Vec<ArrayViewD<'_, f32>> = operands
             .iter()
             .zip(&axes)
@@ -276,31 +317,33 @@ impl Einsum {
             acc.contract(Term::Narrow(terms[end].view()), &summed(end))
         };
         // Only summed axes, now of size 1, follow the kept ones.
-        let out = out.as_standard_layout().into_owned();
+        let out = if out.is_standard_layout() {
+            out
+        } else {
+            out.as_standard_layout().into_owned()
+        };
         Ok(out
             .into_shape_with_order(IxDyn(&sizes[..kept]))
             .expect("summed axes have size 1"))
     }
 }
 
-fn term(t: &str, offset: usize) -> Result<Vec<u8>, EinsumError> {
+/// The labels of one term, given without spaces.
+fn term(mut t: &[(usize, u8)]) -> Result<Vec<u8>, EinsumError> {
     let mut labels = Vec::new();
-    let mut i = 0;
-    while let Some(&c) = t.as_bytes().get(i) {
-        let at = offset + i;
+    while let [(at, c), rest @ ..] = t {
+        t = rest;
         match c {
-            b' ' => {}
-            b'A'..=b'Z' | b'a'..=b'z' => labels.push(c),
-            b'.' => {
-                if labels.contains(&ELLIPSIS) || !t[i..].starts_with("...") {
-                    return Err(EinsumError::Ellipsis { at });
+            b'A'..=b'Z' | b'a'..=b'z' => labels.push(*c),
+            b'.' => match rest {
+                [(_, b'.'), (_, b'.'), rest @ ..] if !labels.contains(&ELLIPSIS) => {
+                    labels.push(ELLIPSIS);
+                    t = rest;
                 }
-                labels.push(ELLIPSIS);
-                i += 2;
-            }
-            _ => return Err(EinsumError::Character { at }),
+                _ => return Err(EinsumError::Ellipsis { at: *at }),
+            },
+            _ => return Err(EinsumError::Character { at: *at }),
         }
-        i += 1;
     }
     Ok(labels)
 }
@@ -605,7 +648,8 @@ mod tests {
             ("", &[&[]]),
             ("->", &[&[]]),
             ("bA", &[&[2, 3]]),
-            ("i j , j k -> i k", &[&[2, 3], &[3, 4]]),
+            ("i j , j k - > i k", &[&[2, 3], &[3, 4]]),
+            ("i . . .-> ... i", &[&[2, 3]]),
             ("i->...i", &[&[3]]),
         ];
         let mut z = 1;
@@ -682,6 +726,21 @@ mod tests {
         let b = Array::from_shape_vec(IxDyn(&[2, 1]), vec![1.0f32, 1.0 + f32::EPSILON]).unwrap();
         let got = eval("aj,aj,a->j", &[a.view(), b.view(), m.view()]).sum();
         assert_eq!(got, f32::EPSILON * f32::EPSILON);
+    }
+
+    #[test]
+    fn a_sum_of_no_terms_is_zero_next_to_infinity() {
+        let none = ArrayD::<f32>::zeros(IxDyn(&[0]));
+        let inf = arr1(&[f32::INFINITY, f32::NAN]).into_dyn();
+        let zero = arr1(&[0.0f32; 2]).into_dyn();
+        assert_eq!(eval("i,j->j", &[none.view(), inf.view()]), zero);
+        assert_eq!(eval("j,i->j", &[inf.view(), none.view()]), zero);
+        assert_eq!(eval("j,i,j->j", &[inf.view(), none.view(), inf.view()]), zero);
+        // Not a rule about zeros: a term that is there counts.
+        let some = arr1(&[0.0f32]).into_dyn();
+        assert!(eval("i,j->j", &[some.view(), inf.view()])
+            .iter()
+            .all(|v| v.is_nan()));
     }
 
     #[test]

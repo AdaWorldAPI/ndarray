@@ -132,7 +132,8 @@ pub mod bulk;
 pub mod gather;
 /// f32 matrix product with exact f64 products and one final rounding.
 pub mod gemm_f32_wide;
-/// Einstein summation over f32 arrays with one final rounding.
+/// Einstein summation over f32 arrays with one final rounding: see the example
+/// on [`Einsum`](einsum_f32::Einsum).
 pub mod einsum_f32;
 /// Checked i64 arithmetic for shape computation (ONNX `Add`/`Sub`/`Mul`/`Div`/`Range` on int64).
 pub mod checked_i64;
