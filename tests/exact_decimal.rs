@@ -199,3 +199,22 @@ fn what_is_not_a_decimal() {
     assert_eq!(sum(&[Some("1.5"), Some("-1.50")]).as_deref(), Some("0.00"));
     assert_eq!(sum(&[Some("-0.05"), None, Some("0")]).as_deref(), Some("-0.05"));
 }
+
+/// More than 255 fraction digits keep their value; text without a digit is none.
+#[test]
+fn long_fractions_and_text_without_digits() {
+    let tiny = format!("0.{}1", "0".repeat(255));
+    let sum = Decimals::parse(&[Some(&tiny)]).unwrap().sum(&[1]);
+    assert_eq!(sum.text().as_deref(), Some(tiny.as_str()));
+    for t in ["", "-", ".", "-."] {
+        assert!(Decimals::parse(&[Some(t)]).is_none(), "{t:?}");
+    }
+    assert!(Decimals::parse(&[Some(".5"), Some("1.")]).is_some());
+}
+
+/// A column of zeros has no plane, but it has rows.
+#[test]
+fn a_column_without_planes_has_a_length() {
+    assert_eq!(Decimals::parse(&[Some("0"), None]).unwrap().len(), 2);
+    assert_eq!(Decimals::of(&[0, 0, 0], 0).len(), 3);
+}

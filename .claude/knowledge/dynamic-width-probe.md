@@ -13,7 +13,7 @@ cargo run --release --example dynamic_width --features std
 ```
 
 Machine for all times: one core, AVX-512 host; "AVX2" is the same host built with
-`.cargo/config-v3.toml`. ns per value unless stated. The 18 tests pass on
+`.cargo/config-v3.toml`. ns per value unless stated. The 22 tests pass on
 AVX-512, AVX2 and NEON (under qemu, so no times there). Wasm was not run.
 
 ## Verdict
@@ -163,6 +163,9 @@ be the dense branch of the AVX-512 build only. Its consumer is mask-risc's
 
 If D-AED needs more, the next step is a lane that LENDS `u8`, `u16` or 24-bit
 values: the width of the memory is where the factor of 2 to 5 is.
+
+Follow-up (2026-12-27): built in the library in another form, two values to a
+64-bit lane, because the halves above made short slices and sparse masks slower.
 
 ## Per question of the brief
 

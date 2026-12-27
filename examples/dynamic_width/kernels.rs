@@ -36,13 +36,16 @@ pub struct Certificate {
 
 /// A column that counts its changes.
 pub struct Column {
-    pub values: Vec<u64>,
-    pub generation: u64,
+    values: Vec<u64>,
+    generation: u64,
 }
 
 impl Column {
     pub fn new(values: Vec<u64>) -> Self {
         Self { values, generation: 0 }
+    }
+    pub fn values(&self) -> &[u64] {
+        &self.values
     }
     pub fn certify(&self) -> Certificate {
         Certificate {
@@ -182,7 +185,7 @@ pub fn dot_detect(a: &[u64], b: &[u64]) -> Option<u128> {
         let or = |v: U64x8, r: &[u64]| v.to_array().iter().chain(r).fold(0, |a, b| a | b);
         if or(oa, ra) >> 26 == 0 && or(ob, rb) >> 26 == 0 {
             let rest: u64 = ra.iter().zip(rb).map(|(a, b)| a * b).sum();
-            total += u128::from(acc.reduce_sum() + rest);
+            total = total.checked_add(u128::from(acc.reduce_sum() + rest))?;
         } else {
             total = total.checked_add(dot_u128(a, b)?)?;
         }
@@ -335,12 +338,15 @@ fn and_count(a: &[u64], b: &[u64]) -> u64 {
 /// `Σ m[i]` over a mask, dense in byte lanes.
 pub fn masked_sum_u8(m: &[u8], mask: &[u64]) -> u64 {
     let zero = U8x64::splat(0);
-    m.as_chunks::<64>()
-        .0
-        .iter()
-        .zip(mask)
-        .map(|(m, &w)| U8x64::mask_blend(w, zero, U8x64::from_array(*m)).sum_bytes_u64())
-        .sum()
+    let sum = |m: [u8; 64], w| U8x64::mask_blend(w, zero, U8x64::from_array(m)).sum_bytes_u64();
+    let (blocks, rest) = m.as_chunks::<64>();
+    let full: u64 = blocks.iter().zip(mask).map(|(m, &w)| sum(*m, w)).sum();
+    if rest.is_empty() {
+        return full;
+    }
+    let mut last = [0; 64];
+    last[..rest.len()].copy_from_slice(rest);
+    full + sum(last, mask[blocks.len()])
 }
 
 /// A bit matrix as disjoint rectangles: rows with the same columns together.

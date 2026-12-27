@@ -316,6 +316,15 @@ fn money() {
     );
     assert_eq!(numeric(&digits), i128::from(want) * 100);
     assert_eq!(x.sum(&every).text(), Decimals::of(&[want], 2).sum(&[1]).text());
+    // Every plane at its place value, the negative part taken off twice.
+    let place = |k: usize, (all, neg): (u64, u64)| (all as i64 - 2 * neg as i64) << (8 * k);
+    let planes_sum = |x: &Decimals| {
+        let planes = x.planes.iter().enumerate();
+        planes
+            .map(|(k, p)| place(k, plane_sum(p, &x.pos, &every)))
+            .sum::<i64>()
+    };
+    assert_eq!(planes_sum(&x), want);
     println!("SUM of {N} numeric(12,2), 24-bit coefficients");
     arms!(N,
         "NumericSumAccum, digits ready" => numeric(black_box(&digits)),
@@ -327,7 +336,7 @@ fn money() {
         "any i32, 16-bit halves, masked" => sum_i32(black_box(&i), black_box(&every)),
         "24 bits in i32 lanes, 128 steps" => sum_i24(black_box(&i), STEPS_I24),
         "24 bits + polarity, 256 steps" => sum_m24(black_box(&m), &x.pos, STEPS_M24),
-        "3 byte planes + polarity, masked" => { let mut t = 0; for p in &black_box(&x).planes { let (a, n) = plane_sum(p, &x.pos, &every); t += a ^ n; } t },
+        "3 byte planes + polarity, masked" => planes_sum(black_box(&x)),
     );
     let mut r = Rng(3);
     print!("  any mask, ns per value: library / halves:");
@@ -376,11 +385,19 @@ fn money() {
             .sum::<i128>()
     };
     assert_eq!(taxed128(&c), i128::from(taxed(&c)));
+    let planes_product = |x: &Decimals, y: &Decimals| {
+        let neg: Vec<u64> = x.pos.iter().zip(&y.pos).map(|(a, b)| a ^ b).collect();
+        let (planes, y) = (x.planes.iter().enumerate(), &y.planes[0]);
+        planes
+            .map(|(k, p)| place(k, plane_dot(p, y, &neg, &every)))
+            .sum::<i64>()
+    };
+    assert_eq!((y.planes.len(), planes_product(&x, &y)), (1, want));
     println!("SUM(price * quantity), SUM(price * (1 - discount) * (1 + tax))");
     arms!(N,
         "price * quantity, decimal128" => decimal128(black_box(&c), black_box(&q)),
         "price * quantity, i64 proven" => product(black_box(&c), black_box(&q)),
-        "price * quantity, byte planes (3 x 1)" => { let n: Vec<u64> = x.pos.iter().map(|p| !p).collect(); let mut t = 0; for p in &black_box(&x).planes { let (a, b) = plane_dot(p, &y.planes[0], &n, &every); t += a ^ b; } t },
+        "price * quantity, byte planes (3 x 1)" => planes_product(black_box(&x), black_box(&y)),
         "discount and tax, decimal128" => taxed128(black_box(&c)),
         "discount and tax, i64 proven" => taxed(black_box(&c)),
     );

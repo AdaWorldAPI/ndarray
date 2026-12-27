@@ -127,12 +127,13 @@ pub struct Decimals {
     pub scale: usize,
     /// Fraction digits each value was written with. Empty: `scale` for all, as
     /// in a `numeric(p, s)` column.
-    pub shown: Vec<u8>,
+    pub shown: Vec<u16>,
+    rows: usize,
 }
 
 impl Decimals {
     /// Exact, from text. `None` for a value that is not a finite decimal: NaN
-    /// and infinity have no coefficient.
+    /// and infinity have no coefficient. Nor for more than 65,535 fraction digits.
     pub fn parse(texts: &[Option<&str>]) -> Option<Self> {
         let scale = |t: &str| t.split_once('.').map_or(0, |(_, f)| f.len());
         let scale = texts.iter().flatten().map(|t| scale(t)).max().unwrap_or(0);
@@ -141,12 +142,16 @@ impl Decimals {
             pos: vec![0; texts.len().div_ceil(64)],
             scale,
             shown: vec![0; texts.len()],
+            rows: texts.len(),
         };
         for (i, t) in texts.iter().enumerate() {
             let Some(t) = t else { continue };
             let (neg, t) = t.strip_prefix('-').map_or((false, *t), |t| (true, t));
             let (int, frac) = t.split_once('.').unwrap_or((t, ""));
-            out.shown[i] = frac.len() as u8;
+            if int.is_empty() && frac.is_empty() {
+                return None;
+            }
+            out.shown[i] = u16::try_from(frac.len()).ok()?;
             let mut m = Big::default();
             for d in int.bytes().chain(frac.bytes()) {
                 m.mul_add(10, u32::from(d.is_ascii_digit().then(|| d - b'0')?));
@@ -192,11 +197,12 @@ impl Decimals {
             pos,
             scale,
             shown: vec![],
+            rows: v.len(),
         }
     }
 
     pub fn len(&self) -> usize {
-        self.planes.first().map_or(0, Vec::len)
+        self.rows
     }
 
     /// One bit per value that is not NULL.

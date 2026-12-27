@@ -1,5 +1,5 @@
 -- Expected values of tests/data/pg_numeric.tsv, from PostgreSQL:
---   psql -At -F '|' -f examples/dynamic_width/pg_numeric.sql > tests/data/pg_numeric.tsv
+--   psql -qAt -F '|' -f examples/dynamic_width/pg_numeric.sql > tests/data/pg_numeric.tsv
 -- kind | x values | y values | mask bits | result, NULL as \N
 \pset null '\\N'
 set seed to 0.42;

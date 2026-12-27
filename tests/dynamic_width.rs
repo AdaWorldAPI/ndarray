@@ -177,9 +177,9 @@ fn a_stale_certificate() {
     assert_eq!(c.check(cert), Some(200));
     c.set(99, 1 << 40);
     assert_eq!(c.check(cert), None);
-    let want = dot(&c.values, &c.values);
-    assert_eq!(dot_detect(&c.values, &c.values), Some(want));
-    assert_ne!(u128::from(dot_proven(&c.values, &c.values)), want, "the stale width");
+    let want = dot(c.values(), c.values());
+    assert_eq!(dot_detect(c.values(), c.values()), Some(want));
+    assert_ne!(u128::from(dot_proven(c.values(), c.values())), want, "the stale width");
     assert_eq!(c.check(c.certify()), Some(1 << 40));
 }
 
@@ -343,4 +343,24 @@ fn hops_grow_only_as_wide_as_their_bound() {
     assert!(bits.is_sorted() && [16, 32, 64, 128].iter().all(|w| bits.contains(w)), "{bits:?}");
     let x = vec![1u64 << 62; N];
     assert_eq!(hop_checked(&x, &m, &mut vec![0; N]), None);
+}
+
+/// A wide tile may fill the total exactly; the next narrow tile must not wrap it.
+#[test]
+fn a_full_total_refuses_a_narrow_tile() {
+    let (mut a, mut b) = (vec![0; 4097], vec![0; 4097]);
+    (a[0], b[0], a[1], b[1]) = (u64::MAX, u64::MAX, u64::MAX, 2);
+    assert_eq!(dot_detect(&a, &b), Some(u128::MAX));
+    (a[4096], b[4096]) = (1, 1);
+    assert_eq!(dot_detect(&a, &b), None);
+}
+
+/// The last block may be partial, and mask bits past the end count nothing.
+#[test]
+fn a_masked_byte_sum_reads_the_partial_block() {
+    for n in [1usize, 63, 64, 65, 127, 130] {
+        let m: Vec<u8> = (0..n).map(|i| i as u8 + 1).collect();
+        let want: u64 = m.iter().map(|&v| u64::from(v)).sum();
+        assert_eq!(masked_sum_u8(&m, &vec![u64::MAX; n.div_ceil(64)]), want, "{n}");
+    }
 }
