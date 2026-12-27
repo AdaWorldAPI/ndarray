@@ -41,6 +41,7 @@ fn every(n: usize) -> Vec<u64> {
 /// `SUM(x)`, `SUM(x * y)` and a sum over a joined bag: NULL, scale, sign and
 /// up to some 55 digits as PostgreSQL prints them.
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn as_postgresql_prints_it() {
     let (mut null, mut zero, mut widest, mut wrong) = (0, 0, 0, [0; 3]);
     let mut kinds = [0; 3];
@@ -109,6 +110,7 @@ fn as_postgresql_prints_it() {
 
 /// Past one interval between carries of either machine.
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn long_columns() {
     let mut cases = 0;
     for line in POSTGRES.lines().filter(|l| l.starts_with("long")) {
@@ -151,6 +153,7 @@ fn eight_bits_of_headroom() {
 /// Every `i32`, no bound: the ends of the range, all lengths, any mask, and past
 /// the interval of the halves.
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn any_i32_under_a_mask() {
     let mut x = 88172645463325252u64;
     let mut next = || {

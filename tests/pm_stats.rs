@@ -38,6 +38,7 @@ fn bit(m: u64, i: usize) -> bool {
 // ---------- Probe 2: comparison and selection, exhaustive ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn comparisons_match_the_oracle_on_every_codeword_pair() {
     let mut checked = 0usize;
     for (a, b, pairs) in all_pairs() {
@@ -63,6 +64,7 @@ fn comparisons_match_the_oracle_on_every_codeword_pair() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn min_and_max_match_the_oracle_on_every_codeword_pair() {
     for (a, b, pairs) in all_pairs() {
         let (lo, hi) = (min(a, b), max(a, b));
@@ -111,6 +113,7 @@ fn two_untouched_lanes_are_unknown_not_equal() {
 // ---------- Probe 3: products, exhaustive ----------
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn sign_partitioned_products_match_the_oracle_on_every_codeword_pair() {
     let blocks = all_pairs();
     let a: Vec<Pm> = blocks.iter().map(|t| t.0).collect();

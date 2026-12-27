@@ -188,6 +188,7 @@ fn linearity_on_random_tables() {
 
 /// P2: the count-table route equals the row-by-row oracle.
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn matches_direct_sums_over_selected_rows() {
     let mut rng = SplitMix64::new();
     let lens = [0usize, 1, 63, 64, 65, 127, 128, 1000, 4097, 65_536, 70_001];
