@@ -96,30 +96,20 @@ impl ReduceFn {
     /// assert_eq!(ReduceFn::Max.across(&[a.view(), b.view()]), Some(arr1(&[3.0, 5.0]).into_dyn()));
     /// ```
     pub fn across<T: LaneElement>(self, xs: &[ArrayViewD<'_, T>]) -> Option<ArrayD<T>> {
+        if xs.is_empty() {
+            return None;
+        }
         let shape = xs
             .iter()
             .try_fold(Vec::new(), |s, x| broadcast_shape(&s, x.shape()))?;
+        // A scalar is one lane of length 1.
+        let lanes = if shape.is_empty() { vec![1] } else { shape.clone() };
         let views: Vec<_> = xs
             .iter()
-            .map(|x| x.broadcast(IxDyn(&shape)))
+            .map(|x| x.broadcast(IxDyn(&lanes)))
             .collect::<Option<_>>()?;
-        let mut out = ArrayD::from_elem(IxDyn(&shape), T::ZERO);
-        if views.is_empty() {
-            return None;
-        }
-        if shape.is_empty() {
-            let all: Vec<f64> = xs
-                .iter()
-                .map(|x| f64::from(T::load(&[x[[]]; 16]).to_array()[0]))
-                .collect();
-            let one = ArrayD::from_shape_vec(IxDyn(&[all.len()]), all).expect("one axis");
-            let total = one
-                .iter()
-                .fold([F64x8::splat(self.start()); 2], |acc, &v| self.step(acc, Block::splat(v), 16));
-            out[[]] = T::nearest(self.finish(total.lanes()[0], 0.0, xs.len()));
-            return Some(out);
-        }
-        let last = Axis(shape.len() - 1);
+        let mut out = ArrayD::from_elem(IxDyn(&lanes), T::ZERO);
+        let last = Axis(lanes.len() - 1);
         let mut rows: Vec<_> = views.iter().map(|v| v.lanes(last).into_iter()).collect();
         let mut row = Vec::with_capacity(rows.len());
         for mut out in out.lanes_mut(last) {
@@ -127,27 +117,58 @@ impl ReduceFn {
             row.extend(rows.iter_mut().map(|r| r.next().expect("as many rows")));
             for at in (0..out.len()).step_by(16) {
                 let len = (out.len() - at).min(16);
-                let block = |x: &ArrayView1<'_, T>| T::load(&read(x.slice(crate::s![at..at + len])));
-                let y = if T::HALF {
-                    self.blocks::<F32x16>(row.iter().map(block), xs.len())
-                } else {
-                    self.blocks::<[F64x8; 2]>(row.iter().map(block), xs.len())
-                };
-                for (o, y) in out.iter_mut().skip(at).zip(&T::store(y)[..len]) {
+                let y = self.across_block(&row, at, len);
+                for (o, y) in out.iter_mut().skip(at).zip(&y[..len]) {
                     *o = *y;
                 }
             }
         }
-        Some(out)
+        Some(
+            out.into_shape_with_order(IxDyn(&shape))
+                .expect("the same elements"),
+        )
+    }
+
+    /// Elements `at..at + len` of every operand in `row`, folded lane by lane.
+    #[inline(always)]
+    fn across_block<T: LaneElement>(self, row: &[ArrayView1<'_, T>], at: usize, len: usize) -> [T; 16] {
+        let mut top = [0.0; 16];
+        if self == Self::LogSumExp {
+            top = Self::Max
+                .across_fold::<T, F32x16>(row, at, len, &top)
+                .lanes();
+        }
+        let finish = |total: [f64; 16]| {
+            core::array::from_fn(|i| match top[i].is_finite() {
+                true => T::nearest(self.finish(total[i], top[i], row.len())),
+                false => T::nearest(top[i]),
+            })
+        };
+        if T::HALF {
+            let acc = self.across_fold::<T, F32x16>(row, at, len, &top);
+            let total = acc.lanes();
+            if total[..len].iter().all(|&v| self.trusts(v)) {
+                return match self {
+                    Self::Mean | Self::L2 | Self::LogSum | Self::LogSumExp => finish(total),
+                    _ => T::store(acc),
+                };
+            }
+        }
+        finish(
+            self.across_fold::<T, [F64x8; 2]>(row, at, len, &top)
+                .lanes(),
+        )
     }
 
     #[inline(always)]
-    fn blocks<R: Block>(self, xs: impl Iterator<Item = F32x16>, n: usize) -> F32x16 {
-        let acc = xs.fold(R::splat(self.start()), |acc, x| self.step(acc, R::widen(x), 16));
-        if matches!(self, Self::Sum | Self::Max | Self::Min | Self::Prod | Self::SumSquare | Self::L1) {
-            return acc.narrow();
-        }
-        F32x16::from_array(acc.lanes().map(|v| self.finish(v, 0.0, n) as f32))
+    fn across_fold<T: LaneElement, R: Block>(
+        self, row: &[ArrayView1<'_, T>], at: usize, len: usize, top: &[f64; 16],
+    ) -> R {
+        let top = R::from_lanes(top);
+        row.iter().fold(R::splat(self.start()), |acc, x| {
+            let v = R::widen(T::load(&read(x.slice(crate::s![at..at + len]))));
+            self.step(acc, self.element_by(v, top), 16)
+        })
     }
 
     /// The same before the rounding to `T`.
@@ -412,7 +433,6 @@ trait Block: Copy {
     fn fold(self, f: ReduceFn, v: Self) -> Self;
     /// `e^(self - top)`.
     fn exp_below(self, top: Self) -> Self;
-    fn narrow(self) -> F32x16;
 }
 
 impl Block for F32x16 {
@@ -443,10 +463,6 @@ impl Block for F32x16 {
     #[inline(always)]
     fn exp_below(self, top: Self) -> Self {
         exp(self - top, Self::splat(0.0))
-    }
-    #[inline(always)]
-    fn narrow(self) -> F32x16 {
-        self
     }
 }
 
@@ -480,10 +496,6 @@ impl Block for [F64x8; 2] {
     #[inline(always)]
     fn exp_below(self, top: Self) -> Self {
         [0, 1].map(|i| exp(self[i] - top[i], F64x8::splat(0.0)))
-    }
-    #[inline(always)]
-    fn narrow(self) -> F32x16 {
-        F32x16::from_array(self.lanes().map(|v| v as f32))
     }
 }
 
@@ -642,12 +654,14 @@ mod tests {
         let mut seed = 11;
         let mut array = |shape: &[usize]| ArrayD::from_shape_simple_fn(IxDyn(shape), || noise(&mut seed));
         let (a, b, c) = (array(&[4, 1, 21]), array(&[3, 1]), array(&[]));
-        for f in ALL.into_iter().filter(|&f| f != LogSumExp) {
+        for f in ALL {
             let y = f.across(&[a.view(), b.view(), c.view()]).unwrap();
             assert_eq!(y.shape(), [4, 3, 21]);
             for (i, &got) in y.indexed_iter() {
                 let want = plain(f, &[a[[i[0], 0, i[2]]], b[[i[1], 0]], c[[]]].map(f64::from)) as f32;
-                assert!(got == want || got.is_nan() && want.is_nan(), "{f:?}: {got}, not {want}");
+                // `top + ln Σ e^(x - top)` rounds differently from `ln Σ e^x`.
+                let off = if f == LogSumExp { 3.0e-7 } else { 0.0 };
+                assert!((got - want).abs() <= off || got.is_nan() && want.is_nan(), "{f:?}: {got}, not {want}");
             }
         }
         assert_eq!(Mean.across(&[c.view(), c.view()]).unwrap()[[]], c[[]]);
@@ -659,6 +673,61 @@ mod tests {
             .unwrap()
             .iter()
             .all(|v| v.is_nan()));
+    }
+
+    /// `across` gives what `apply` gives over a stacked axis, where f32 lanes
+    /// overflow or underflow too, for a scalar as for a block.
+    #[test]
+    fn across_equals_apply_at_the_ends_of_the_range() {
+        fn check<T: LaneElement>(from: fn(f32) -> T, to: fn(T) -> f32, pairs: &[(f32, f32)]) {
+            for shape in [&[][..], &[1], &[21]] {
+                for f in ALL {
+                    // The lanes of one block hold different pairs.
+                    let one = |first: bool| {
+                        let mut next = pairs.iter().cycle();
+                        ArrayD::from_shape_simple_fn(IxDyn(shape), || {
+                            let &(a, b) = next.next().unwrap();
+                            from(if first { a } else { b })
+                        })
+                    };
+                    let (a, b) = (one(true), one(false));
+                    let y = f.across(&[a.view(), b.view()]).unwrap();
+                    assert_eq!(y.shape(), shape);
+                    for ((&a, &b), &y) in a.iter().zip(&b).zip(&y) {
+                        let (a, b, y) = (to(a), to(b), to(y));
+                        let x = arr1(&[from(a), from(b)]).into_dyn();
+                        let want = to(f.apply(&[], x.view(), &[0])[[0]]);
+                        assert!(y == want || y.is_nan() && want.is_nan(), "{f:?} of {a}, {b}: {y}, not {want}");
+                    }
+                }
+            }
+        }
+        let pairs = [
+            (0.0, 0.0),
+            (3.0e30, 4.0e30),
+            (3.0e-30, 4.0e-30),
+            (3.0e38, 3.0e38),
+            (1000.0, 1000.0),
+            (f32::NEG_INFINITY, f32::NEG_INFINITY),
+            (f32::INFINITY, 1.0),
+            (f32::NAN, 1.0),
+            (-2.0, 5.0),
+        ];
+        for one in pairs {
+            check(BF16::from_f32_rounded, BF16::to_f32, &[one]);
+        }
+        check(BF16::from_f32_rounded, BF16::to_f32, &pairs);
+        check(F16::from_f32_rounded, F16::to_f32, &pairs);
+        check(|v| v, |v| v, &pairs);
+
+        let bf = |v: f32| ArrayD::from_elem(IxDyn(&[2]), BF16::from_f32_rounded(v));
+        let near = |f: ReduceFn, a: f32, b: f32, want: f32| {
+            let y = f.across(&[bf(a).view(), bf(b).view()]).unwrap()[[0]].to_f32();
+            assert!((y / want - 1.0).abs() < 0.01, "{f:?} of {a}, {b}: {y}, not {want}");
+        };
+        near(LogSumExp, 0.0, 0.0, core::f32::consts::LN_2);
+        near(L2, 3.0e30, 4.0e30, 5.0e30);
+        near(Mean, 3.0e38, 3.0e38, 3.0e38);
     }
 
     #[test]
