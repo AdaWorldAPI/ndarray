@@ -31,9 +31,14 @@ magnitudes:
 | trained weights, three networks | 4.0e-5 to 4.2e-5 | 4.8e-6 to 5.2e-6 | same as F16 |
 | activations, 0.2 % of them 1000 times larger | 5.4e-4 | NaN | 5.3e-4 |
 
-A mixed lane is never better than the better of the two. It saves knowing the
-range in advance. The error per element is at most that of BF16, over the whole
-f32 range.
+Each element is as close to its source as the nearer of the two formats, over
+the whole f32 range, so the range need not be known in advance.
+
+> Corrected 2026-12-27: this said that a mixed lane is never better than the
+> better of the two. That holds per element, not for a sum. For
+> `[2^-10 + 2^-20, 2^-26]` in units of `2^-26` the sum is 65 601; mixed gives
+> 65 601, F16 65 600, BF16 65 537 (`a_sum_can_beat_both_formats`). On the data
+> above no such gain was visible.
 
 Time of that dot product with f32, one core, AVX-512, ns per value: BF16 0.08 to
 0.10, F16 0.20 to 0.22, mixed 0.22 to 0.24 (0.28 to 0.29 where every element

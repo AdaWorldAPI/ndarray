@@ -91,6 +91,11 @@ path = "examples/add_mul/main.rs"
 required-features = ["std"]
 
 [[example]]
+name = "dynamic_width"
+path = "examples/dynamic_width/main.rs"
+required-features = ["std"]
+
+[[example]]
 name = "carry_lanes"
 path = "examples/carry_lanes/main.rs"
 required-features = ["std"]

@@ -10,8 +10,10 @@
 //! What it buys, measured with `examples/carry_lanes`: a dot product over
 //! weights is as accurate as with F16 (8 times BF16), and one with values past
 //! the F16 range is as accurate as with BF16, where F16 gives infinity or NaN.
-//! It is never better than the better of the two. Where the range is known to
-//! fit, use F16: decoding a mixed lane costs a little more. The numbers are in
+//! Each element is as close as the nearer of the two formats. A sum can be
+//! closer than with either, since each of them may lose a different element.
+//! Where the range is known to fit, use F16: decoding a mixed lane costs a
+//! little more. The numbers are in
 //! `.claude/knowledge/carry-lanes-probe.md`.
 //!
 //! Experimental, see [`super`].
@@ -219,6 +221,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// F16 loses the second element, BF16 a bit of the first.
+    #[test]
+    fn a_sum_can_beat_both_formats() {
+        let two = |e: i32| 2f32.powi(e);
+        let mut x = [0.0; 16];
+        (x[0], x[1]) = (two(-10) + two(-20), two(-26));
+        let v = F32x16::from_array(x);
+        let sum = |v: F32x16| v.to_array().iter().map(|&v| f64::from(v)).sum::<f64>() * f64::from(1 << 26);
+        let (m, carry) = store(v);
+        assert_eq!(sum(v), 65_601.0);
+        assert_eq!(sum(load(&m, carry)), 65_601.0);
+        assert_eq!(sum(F16::load(&F16::store(v))), 65_600.0);
+        assert_eq!(sum(BF16::load(&BF16::store(v))), 65_537.0);
     }
 
     #[test]
