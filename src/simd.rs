@@ -2453,6 +2453,13 @@ mod u16x32_facade_parity {
 mod dot4_nibble_facade_parity {
     use super::{I32x16, I8x64, U8x64};
 
+    /// Random rows per operand. Miri interprets every lane and hit its time
+    /// limit on the full product, so it takes fewer random rows and keeps every
+    /// edge row.
+    const RANDOM_ROWS: usize = if cfg!(miri) { 8 } else { 48 };
+    /// How much smaller the checked corpus may be under Miri.
+    const FEWER_CASES: usize = if cfg!(miri) { 16 } else { 1 };
+
     fn next(state: &mut u64) -> u64 {
         *state = state
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -2462,7 +2469,7 @@ mod dot4_nibble_facade_parity {
 
     fn bytes() -> Vec<[u8; 64]> {
         let mut s = 0x9E37_79B9_7F4A_7C15u64;
-        let mut out: Vec<[u8; 64]> = (0..48)
+        let mut out: Vec<[u8; 64]> = (0..RANDOM_ROWS)
             .map(|_| core::array::from_fn(|_| next(&mut s) as u8))
             .collect();
         for e in [0u8, 1, 0x0F, 0x10, 0x7F, 0x80, 0xF0, 0xFF] {
@@ -2474,7 +2481,7 @@ mod dot4_nibble_facade_parity {
 
     fn signed() -> Vec<[i8; 64]> {
         let mut s = 0xD1B5_4A32_D192_ED03u64;
-        let mut out: Vec<[i8; 64]> = (0..48)
+        let mut out: Vec<[i8; 64]> = (0..RANDOM_ROWS)
             .map(|_| core::array::from_fn(|_| i8::from_ne_bytes([next(&mut s) as u8])))
             .collect();
         for e in [0i8, 1, -1, 127, -128] {
@@ -2510,7 +2517,7 @@ mod dot4_nibble_facade_parity {
                 }
             }
         }
-        assert!(checked > 10_000, "corpus too small: {checked}");
+        assert!(checked > 10_000 / FEWER_CASES, "corpus too small: {checked}");
     }
 
     /// A pair of `255 * 127` products is 64_770, which a saturating 16-bit
@@ -2562,7 +2569,7 @@ mod dot4_nibble_facade_parity {
                 }
             }
         }
-        assert!(checked > 10_000, "corpus too small: {checked}");
+        assert!(checked > 10_000 / FEWER_CASES, "corpus too small: {checked}");
     }
 
     /// Bit `i` of `keep` must gate byte `i` and nothing else.
@@ -2647,7 +2654,7 @@ mod dot4_nibble_facade_parity {
                 }
             }
         }
-        assert!(checked > 5_000, "corpus too small: {checked}");
+        assert!(checked > 5_000 / FEWER_CASES, "corpus too small: {checked}");
     }
 
     /// Bit `i` of `keep` must gate byte `i` into lane `i / 8` and nothing else.
