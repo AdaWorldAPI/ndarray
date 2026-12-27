@@ -124,9 +124,13 @@ impl LaneElement for F16 {
         let h = U32x16::from_array(x.map(|h| u32::from(h.0)));
         let magnitude = (h << U32x16::splat(17)) >> U32x16::splat(4);
         let sign = ((h >> U32x16::splat(15)) << U32x16::splat(31)) + U32x16::splat(0x3f80_0000);
-        // The exponent is 112 too small; the product corrects it exactly,
-        // subnormals included. Infinity and NaN come out at 65536 and above.
-        let v = F32x16::from_bits(magnitude) * u(5.192_296_858_534_828e33);
+        // An F16 subnormal counts steps of 2^-24, the last bit of 1/2. As the
+        // bits of an f32 it would be a subnormal too, and slow to multiply.
+        let small = F32x16::from_bits((magnitude >> U32x16::splat(13)) + U32x16::splat(0x3f00_0000)) - u(0.5);
+        // The exponent is 112 too small: added, not multiplied. Infinity and NaN
+        // come out at 65536 and above.
+        let v = F32x16::from_bits(magnitude + U32x16::splat(112 << 23));
+        let v = v.simd_lt(u(6.103_515_6e-5)).select(small, v);
         let v = v.simd_eq(u(65536.0)).select(u(f32::INFINITY), v);
         let nan = v.simd_gt(u(65536.0)).to_bitmask() & v.simd_lt(u(f32::INFINITY)).to_bitmask();
         let v = v * F32x16::from_bits(sign);

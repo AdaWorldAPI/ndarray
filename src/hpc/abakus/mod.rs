@@ -7,4 +7,5 @@
 //! **Experimental.** No stability guarantee; the API may change without a
 //! deprecation period.
 
+pub mod carry;
 pub mod pm;

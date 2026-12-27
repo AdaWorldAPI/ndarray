@@ -1,3 +1,10 @@
+## 2026-12-27 — FEAT: `abakus::carry::Mixed16`, F16 or BF16 per element with one carry bit; PERF: `F16::load`
+
+Branch `ccr-a86d1f2f-015t11`. Operator's idea from 2026-12-26. Measurements: `.claude/knowledge/carry-lanes-probe.md`.
+- A mixed lane is as accurate as F16 where the values fit (8 times BF16 on weights) and as BF16 where they do not (F16 gives NaN there). Never better than the better of the two. 0.23 ns per value in a dot product, F16 0.21, BF16 0.09.
+- `F16::load` no longer multiplies f32 subnormals: 0.21 ns per value for any input, before up to 4.6.
+- REJECTED, measured: i64 as f64 plus 10 carry bits. Exact, but a sum in two integer halves is 3 times faster, and the way back to i64 costs more than the product saves. The code stays in `examples/carry_lanes`.
+
 ## 2026-12-26 — FEAT: `UnaryFn`, `ReduceFn`, `tensor_ops`: the ONNX element-wise, reduction and shape algebra
 
 Branch `ccr-a86d1f2f-015t11`. Maths here, ONNX names and defaults in lance-graph-onnx. Operator rules: BF16/F16 are the main target and have to be bit-exact; f64 is not a run-time format; no materialized f32 copy (folding); reuse what exists.
