@@ -69,6 +69,11 @@ fn total32(v: U32x16) -> u64 {
     v.to_array().iter().map(|&v| u64::from(v)).sum()
 }
 
+/// `U32x16` has `+` on every backend but `+=` only on x86.
+fn add(a: U32x16, b: U32x16) -> U32x16 {
+    a + b
+}
+
 /// Both 16-bit halves of every `u32` lane, added.
 #[inline(always)]
 fn pairs(v: U16x32) -> U32x16 {
@@ -93,8 +98,8 @@ pub fn dot_u8_every(a: &[u8], b: &[u8], steps: usize) -> u64 {
         let (mut lo, mut hi) = (U32x16::splat(0), U32x16::splat(0));
         for (a, b) in a.iter().zip(b) {
             let (a, b) = (U8x64::from_array(*a), U8x64::from_array(*b));
-            lo += pairs(U16x32::from_u8x64_lo(a).mullo(U16x32::from_u8x64_lo(b)));
-            hi += pairs(U16x32::from_u8x64_hi(a).mullo(U16x32::from_u8x64_hi(b)));
+            lo = add(lo, pairs(U16x32::from_u8x64_lo(a).mullo(U16x32::from_u8x64_lo(b))));
+            hi = add(hi, pairs(U16x32::from_u8x64_hi(a).mullo(U16x32::from_u8x64_hi(b))));
         }
         total += total32(lo) + total32(hi);
     }
@@ -121,8 +126,8 @@ pub fn dot_u16_every(a: &[u16], b: &[u16], steps: usize) -> u64 {
         let (mut lo, mut hi) = (U32x16::splat(0), U32x16::splat(0));
         for (a, b) in a.iter().zip(b) {
             let (a, b) = (U16x32::from_array(*a), U16x32::from_array(*b));
-            lo += pairs(a.mullo(b));
-            hi += pairs(a.mul_high(b));
+            lo = add(lo, pairs(a.mullo(b)));
+            hi = add(hi, pairs(a.mul_high(b)));
         }
         total += total32(lo) + (total32(hi) << 16);
     }

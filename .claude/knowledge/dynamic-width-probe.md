@@ -13,8 +13,8 @@ cargo run --release --example dynamic_width --features std
 ```
 
 Machine for all times: one core, AVX-512 host; "AVX2" is the same host built with
-`.cargo/config-v3.toml`. ns per value unless stated. NEON and wasm: correctness
-only at best, no times.
+`.cargo/config-v3.toml`. ns per value unless stated. The 18 tests pass on
+AVX-512, AVX2 and NEON (under qemu, so no times there). Wasm was not run.
 
 ## Verdict
 
@@ -177,6 +177,8 @@ values: the width of the memory is where the factor of 2 to 5 is.
 
 ## Open
 
+- `U32x16` has no `+=`, `|=` or `&` on NEON and wasm; the probe uses `+` and
+  shifts instead.
 - Times on NEON and wasm; histograms; distributions with heavy tails beyond the
   promoted tiles; incremental upkeep of rectangles and bounds.
 - Whether a join's row counting itself can run on narrow counters.

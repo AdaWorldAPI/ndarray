@@ -326,8 +326,8 @@ pub fn plane_dot(a: &[u8], b: &[u8], neg: &[u64], mask: &[u64]) -> (u64, u64) {
             let (x, y) = (block(a, i), block(b, i));
             for (k, m) in [mask[i], mask[i] & neg[i]].into_iter().enumerate() {
                 let x = U8x64::mask_blend(m, z, x);
-                acc[2 * k] += pairs(U16x32::from_u8x64_lo(x).mullo(U16x32::from_u8x64_lo(y)));
-                acc[2 * k + 1] += pairs(U16x32::from_u8x64_hi(x).mullo(U16x32::from_u8x64_hi(y)));
+                acc[2 * k] = add(acc[2 * k], pairs(U16x32::from_u8x64_lo(x).mullo(U16x32::from_u8x64_lo(y))));
+                acc[2 * k + 1] = add(acc[2 * k + 1], pairs(U16x32::from_u8x64_hi(x).mullo(U16x32::from_u8x64_hi(y))));
             }
         }
         for (k, v) in acc.iter().enumerate() {
@@ -335,6 +335,11 @@ pub fn plane_dot(a: &[u8], b: &[u8], neg: &[u64], mask: &[u64]) -> (u64, u64) {
         }
     }
     (out[0], out[1])
+}
+
+/// `U32x16` has `+` on every backend but `+=` only on x86.
+fn add(a: U32x16, b: U32x16) -> U32x16 {
+    a + b
 }
 
 #[inline(always)]
@@ -416,8 +421,8 @@ pub fn sum_i32(v: &[i32], mask: &[u64]) -> i64 {
             for (k, q) in b.as_chunks::<16>().0.iter().enumerate() {
                 let q = I32x16::mask_blend((m >> (16 * k)) as u16, z, I32x16::from_array(*q) ^ top);
                 let q = U32x16::from_array(q.to_array().map(|v| v as u32));
-                lo += q & U32x16::splat(0xffff);
-                hi += q >> U32x16::splat(16);
+                lo = add(lo, (q << U32x16::splat(16)) >> U32x16::splat(16));
+                hi = add(hi, q >> U32x16::splat(16));
             }
         }
         let sum = |v: U32x16| v.to_array().iter().map(|&v| u64::from(v)).sum::<u64>();
