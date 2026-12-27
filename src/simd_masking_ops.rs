@@ -923,9 +923,11 @@ pub fn count_set_at(bits: &[u64], n_rows: usize, positions: &[u32]) -> Option<u6
 /// accumulates in `i32`, and 16 lanes near `i32::MAX` overflow it while the
 /// widened contract promises they cannot. Preserving the `i64` guarantee is
 /// worth more than the lanes here. Per 64-bit word: an empty word is
-/// skipped, a sparse word (at most 16 set bits) is walked with
+/// skipped, a sparse word (at most 16 set bits, 8 with
+/// AVX-512) is walked with
 /// `u64::trailing_zeros`, and a dense full word is summed over all 64 lanes,
-/// each widened to `i64` and masked branch-free. Cost is proportional to the
+/// masked branch-free. With AVX-512 a dense word is added two values to a
+/// 64-bit lane; elsewhere each value is widened to `i64`. Cost is proportional to the
 /// popcount for selective filters and to the row count, without a branch per
 /// row, for dense ones.
 ///
@@ -944,6 +946,15 @@ pub fn count_set_at(bits: &[u64], n_rows: usize, positions: &[u32]) -> Option<u6
 /// ```
 #[inline]
 pub fn masked_sum_i32(values: &[i32], mask_words: &[u64]) -> i64 {
+    // Pairs win only where a register holds 16 values: AVX2 measured slower.
+    masked_sum_i32_route::<{ cfg!(all(target_arch = "x86_64", target_feature = "avx512f")) }>(values, mask_words)
+}
+
+/// [`masked_sum_i32`] with its dense route chosen: `PAIRS` adds a dense
+/// word two values to a 64-bit lane, otherwise each lane is widened to `i64`. Both give the
+/// same sum on every backend.
+#[inline(always)]
+fn masked_sum_i32_route<const PAIRS: bool>(values: &[i32], mask_words: &[u64]) -> i64 {
     let n = values.len();
     let words = mask_words_for(n);
     assert!(
@@ -954,6 +965,7 @@ pub fn masked_sum_i32(values: &[i32], mask_words: &[u64]) -> i64 {
     );
 
     let mut acc: i64 = 0;
+    let mut pairs = PairSums::new();
     for (w, &word) in mask_words.iter().take(words).enumerate() {
         let base = w * 64;
         let mut bits = word;
@@ -962,6 +974,10 @@ pub fn masked_sum_i32(values: &[i32], mask_words: &[u64]) -> i64 {
         let valid = n - base;
         if valid < 64 {
             bits &= (1u64 << valid) - 1;
+        }
+        if PAIRS && valid >= 64 && bits.count_ones() > MASKED_SUM_PAIRS_THRESHOLD {
+            pairs.add_word(&values[base..base + 64], bits);
+            continue;
         }
         // Dense full word: sum all 64 lanes branch-free, each widened to i64
         // before the add, so the i64 contract holds and the loop vectorizes.
@@ -982,8 +998,68 @@ pub fn masked_sum_i32(values: &[i32], mask_words: &[u64]) -> i64 {
             bits &= bits - 1;
         }
     }
+    if PAIRS {
+        acc = acc.wrapping_add(pairs.finish());
+    }
     acc
 }
+
+/// `Σ v` of selected `i32` values, two values to a 64-bit lane.
+///
+/// A selected value is biased to `v + 2^31`, which is unsigned; an unselected
+/// one is 0. A lane then reads `high * 2^32 + low`. `lanes` adds whole lanes and
+/// may wrap; `highs` adds the high values. The sum of the low ones is
+/// `lanes - highs * 2^32`, exact modulo `2^64`, so nothing is widened per value
+/// and no interval has to be watched. The bias is taken out by the number of
+/// selected values.
+struct PairSums {
+    lanes: crate::simd::U64x8,
+    highs: crate::simd::U64x8,
+    selected: u64,
+}
+
+impl PairSums {
+    #[inline(always)]
+    fn new() -> Self {
+        let zero = crate::simd::U64x8::splat(0);
+        Self {
+            lanes: zero,
+            highs: zero,
+            selected: 0,
+        }
+    }
+
+    /// Add the values of one 64-value word whose bit is set.
+    #[inline(always)]
+    fn add_word(&mut self, values: &[i32], bits: u64) {
+        use crate::simd::{I32x16, U64x8};
+        let (zero, bias) = (I32x16::splat(0), I32x16::splat(i32::MIN));
+        for (k, v) in values.as_chunks::<16>().0.iter().enumerate() {
+            let v = I32x16::mask_blend((bits >> (16 * k)) as u16, zero, I32x16::from_array(*v) ^ bias);
+            let v = v.to_array();
+            let pair = |k: usize| u64::from(v[2 * k] as u32) | u64::from(v[2 * k + 1] as u32) << 32;
+            let v = U64x8::from_array(core::array::from_fn(pair));
+            self.lanes += v;
+            self.highs += v >> U64x8::splat(32);
+        }
+        self.selected += u64::from(bits.count_ones());
+    }
+
+    #[inline(always)]
+    fn finish(self) -> i64 {
+        if self.selected == 0 {
+            return 0;
+        }
+        let highs = self.highs.reduce_sum();
+        let lows = self.lanes.reduce_sum().wrapping_sub(highs << 32);
+        highs.wrapping_add(lows).wrapping_sub(self.selected << 31) as i64
+    }
+}
+
+/// [`MASKED_SUM_DENSE_THRESHOLD`] for the pair route, which costs less per word.
+/// Measured on an AVX-512 host at 6, 8, 10, 12 and 16: 8 is ahead of the walk
+/// at 10 % selected and about twice as fast as 16 around 20 %.
+const MASKED_SUM_PAIRS_THRESHOLD: u32 = 8;
 
 /// Set bits per 64-bit word above which [`masked_sum_i32`] sums the whole word
 /// branch-free instead of walking its set bits.
@@ -8329,7 +8405,8 @@ mod tests {
         let mut seed = 0x0DDB_A11C_AFE5_EED5;
         let values: Vec<i32> = (0..64 * 40).map(|_| splitmix64(&mut seed) as i32).collect();
         let mut mask: Vec<u64> = Vec::new();
-        for c in [th - 1, th, th + 1, 63, 64] {
+        let pairs = MASKED_SUM_PAIRS_THRESHOLD;
+        for c in [pairs - 1, pairs, pairs + 1, th - 1, th, th + 1, 63, 64] {
             mask.push(if c == 64 { u64::MAX } else { (1u64 << c) - 1 });
         }
         while mask.len() < 40 {
@@ -8350,6 +8427,35 @@ mod tests {
             .map(|(_, &v)| v as i64)
             .sum();
         assert_eq!(masked_sum_i32(&values, &mask), expected);
+        assert_eq!(masked_sum_i32_route::<true>(&values, &mask), expected, "pairs");
+        assert_eq!(masked_sum_i32_route::<false>(&values, &mask), expected, "widened");
+    }
+
+    /// Both dense routes on every backend, at the extremes and long enough that
+    /// the sum of the 64-bit lanes wraps. FAILS IF a bias is left in or the wrap
+    /// is not taken back.
+    #[test]
+    #[cfg_attr(miri, ignore = "half a million values per case")]
+    fn masked_sum_i32_routes_agree_when_the_lanes_wrap() {
+        let words = 8192;
+        let mut seed = 0x5EED_1657;
+        let random: Vec<i32> = (0..64 * words)
+            .map(|_| splitmix64(&mut seed) as i32)
+            .collect();
+        for values in [vec![i32::MAX; 64 * words], vec![i32::MIN; 64 * words], vec![-1; 64 * words], random] {
+            for word in [u64::MAX, 0x5555_5555_5555_5555, 0xFFFF_0000_0001_8000] {
+                assert!(word.count_ones() > MASKED_SUM_DENSE_THRESHOLD, "fixture must take the dense route");
+                let mask = vec![word; words];
+                let expected: i64 = values
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| word >> (i % 64) & 1 == 1)
+                    .map(|(_, &v)| v as i64)
+                    .sum();
+                assert_eq!(masked_sum_i32_route::<true>(&values, &mask), expected, "pairs, {word:#x}");
+                assert_eq!(masked_sum_i32_route::<false>(&values, &mask), expected, "widened, {word:#x}");
+            }
+        }
     }
 
     #[test]

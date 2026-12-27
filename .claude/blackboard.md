@@ -5,6 +5,22 @@ Branch `ccr-a86d1f2f-015t11`. Operator's idea from 2026-12-26. Measurements: `.c
 - `F16::load` no longer multiplies f32 subnormals: 0.21 ns per value for any input, before up to 4.6.
 - REJECTED, measured: i64 as f64 plus 10 carry bits. Exact, but a sum in two integer halves is 3 times faster, and the way back to i64 costs more than the product saves. The code stays in `examples/carry_lanes`.
 
+## 2026-12-27: masked_sum_i32 adds dense words two values to a 64-bit lane (AVX-512)
+
+DECISION (operator: "Both"): the dense words of `masked_sum_i32` go through
+`PairSums` where AVX-512 is on. Same result for every `i32` and mask.
+
+- Two values biased to unsigned share a 64-bit lane. One sum adds whole lanes
+  (may wrap), one adds the high values; the low sum follows modulo 2^64. No
+  interval to watch, one shift per 16 values.
+- Per value, 65,536 values, before / after: 10 % 0.082 / 0.069, 20 % 0.152 /
+  0.074, 50 % 0.156 / 0.070, 100 % 0.156 / 0.070. At 0.1 and 1 % unchanged.
+- The switch from walking to summing is at 8 set bits per word there (16 before).
+- REJECTED: two 16-bit halves in 32-bit lanes (the probe's form). Widening them
+  at the end made slices up to 256 values and sparse masks slower.
+- REJECTED on AVX2: the pair form was mostly slower (0.18 against 0.15 at 20 %),
+  so every other backend keeps the old loop. Both are tested on every backend.
+
 ## 2026-12-26 — FEAT: `UnaryFn`, `ReduceFn`, `tensor_ops`: the ONNX element-wise, reduction and shape algebra
 
 Branch `ccr-a86d1f2f-015t11`. Maths here, ONNX names and defaults in lance-graph-onnx. Operator rules: BF16/F16 are the main target and have to be bit-exact; f64 is not a run-time format; no materialized f32 copy (folding); reuse what exists.
