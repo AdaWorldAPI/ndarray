@@ -131,6 +131,7 @@ impl Rng {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn addition_is_associative_where_nothing_carries() {
     let mut r = Rng(0x9E37_79B9_7F4A_7C15);
     let mut compared = 0usize;

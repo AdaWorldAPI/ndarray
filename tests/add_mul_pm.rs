@@ -90,6 +90,7 @@ fn untouched_and_zero_are_different() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn the_bound_holds_exactly_at_mac_steps() {
     let x = splat(0x1ff); // +255
     let full = PmMac::new(1.0).fold(&vec![x; MAC_STEPS as usize], &vec![x; MAC_STEPS as usize]);
@@ -108,6 +109,7 @@ fn a_fold_past_the_bound_is_refused_up_front() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn cancellation_after_passing_i32_is_exact() {
     // The positive side alone passes i32::MAX, inside the proven bound:
     // 33 026 + 33 025 = MAC_STEPS steps.
@@ -131,6 +133,7 @@ fn cancellation_after_passing_i32_is_exact() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn wide_accumulation_cancels_past_u32() {
     let (p, n) = (splat(0x1ff), splat(0x0ff));
     let k = MAC_STEPS as usize + 10;
@@ -198,6 +201,7 @@ fn a_prepared_divisor_equals_div_pm_on_every_codeword() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn wide_accumulation_holds_a_one_sided_sum_past_u32() {
     // Without the flush the u32 stripe would wrap and nothing would cancel it.
     let p = splat(0x1ff);

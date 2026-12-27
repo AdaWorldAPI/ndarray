@@ -61,6 +61,7 @@ fn every_width_is_exact() {
 
 /// The widening interval is as long as it can be: one block more wraps.
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn deferred_widening_ends_where_the_bound_says() {
     let n = STEPS_U8 + 1;
     let full = vec![255u8; 64 * n];
@@ -116,6 +117,7 @@ fn untouched_is_not_cancelled() {
 
 /// C. The end fits a byte, the way there passes 32 bits.
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn a_narrow_end_after_a_wide_way() {
     let (x, minus) = (
         Pm {

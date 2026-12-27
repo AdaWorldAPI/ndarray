@@ -165,6 +165,7 @@ fn check_all(w: &CellWeights, t: &BitTile, what: &str) {
 // ---------------------------------------------------------------- P1
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn every_single_cell_matches_the_oracle() {
     let w = weights(0x9E37_79B9_7F4A_7C15);
     let full = [u64::MAX; 64];
@@ -184,6 +185,7 @@ fn every_single_cell_matches_the_oracle() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn empty_full_and_random_tiles_match_the_oracle() {
     let w = weights(7);
     check_all(&w, &[0u64; 64], "empty");
@@ -233,6 +235,7 @@ fn weights_outside_the_bound_are_refused() {
 /// against a fresh refresh; then every change undone in reverse returns the
 /// starting accumulator exactly.
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn update_chains_match_a_fresh_refresh_and_undo_exactly() {
     let w = weights(99);
     let mut s = 0xDEAD_BEEF_CAFE_F00D;
@@ -272,6 +275,7 @@ fn update_chains_match_a_fresh_refresh_and_undo_exactly() {
 /// Toggling one cell twice is the identity; the same cell many times in a
 /// row stays exact.
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn repeated_toggles_of_one_cell_return_to_the_start() {
     let w = weights(5);
     let mut s = 11;
@@ -426,6 +430,7 @@ fn a_tile_drops_multiplicity_that_a_bag_of_edges_keeps() {
 /// set: every single cell, empty, full, random tiles, and the extreme
 /// uniform weights (sign bit set and clear).
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn plane_routes_match_the_oracle() {
     let w = weights(0x51DE_C0DE);
     let p = PlaneWeights::from(&w);

@@ -817,7 +817,7 @@ impl Default for F32x16 {
 
 /// F32x16 compare result on AVX2: a packed bitmask, bit `i` = lane `i` (the
 /// public representation is unchanged). Compares are computed per 256-bit
-/// half with `vcmpp*` and packed with `vmovmskp*` ([`F32Mask16::from_halves`]);
+/// half with `vcmpp*` and packed with `vmovmskp*` (`F32Mask16::from_halves`);
 /// `select` re-expands each half with `F32Mask8::from_bitmask` and blends with
 /// `vblendvp*`, so no step loops over lanes.
 #[derive(Copy, Clone, Debug)]
@@ -1121,7 +1121,7 @@ impl Default for F64x8 {
 
 /// F64x8 compare result on AVX2: a packed bitmask, bit `i` = lane `i` (the
 /// public representation is unchanged). Compares are computed per 256-bit
-/// half with `vcmpp*` and packed with `vmovmskp*` ([`F64Mask8::from_halves`]);
+/// half with `vcmpp*` and packed with `vmovmskp*` (`F64Mask8::from_halves`);
 /// `select` re-expands each half with `F64Mask4::from_bitmask` and blends with
 /// `vblendvp*`, so no step loops over lanes.
 #[derive(Copy, Clone, Debug)]

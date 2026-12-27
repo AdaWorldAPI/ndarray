@@ -40,6 +40,7 @@ fn all_pairs() -> impl Iterator<Item = Vec<(u16, u16)>> {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn every_codeword_pair_matches_the_i32_oracle() {
     let (mut checked, mut carried, mut plus_zero_from_negative) = (0usize, 0usize, 0usize);
     for codes in all_pairs() {
@@ -171,6 +172,7 @@ fn check_div<R: Rounding>(mode: u8, k: u16) -> (usize, usize) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn div_matches_the_signed_oracle_for_every_rounding_and_scale() {
     for k in [1u16, 255, 257] {
         let r = [check_div::<TiesAway>(0, k), check_div::<TiesEven>(1, k), check_div::<Floor>(2, k)];
@@ -283,6 +285,7 @@ fn pairs_blocks() -> impl Iterator<Item = (Pm, Pm, Vec<(u16, u16)>)> {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn cmp_is_the_signed_order_and_never_touched_is_unordered() {
     let mut neg_order_checked = 0;
     for (a, b, codes) in pairs_blocks() {
@@ -325,6 +328,7 @@ fn min_max_ignore_never_touched_like_ieee_minimum_number() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn clamp_keeps_never_touched_and_bounds_values() {
     let grid: Vec<u16> = (0..512u16).step_by(17).collect();
     for &cl in &grid {
@@ -397,6 +401,7 @@ fn check_avg<R: Rounding>(mode: u8) -> usize {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn avg_rounds_by_the_codec8_mode_and_never_carries() {
     assert_eq!(check_avg::<TiesAway>(0), 0, "-0.5 goes to -1 under TiesAway");
     assert!(check_avg::<TiesEven>(1) > 0, "-0.5 goes to +0 under TiesEven");
@@ -404,6 +409,7 @@ fn avg_rounds_by_the_codec8_mode_and_never_carries() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn rem_is_truncating_with_the_dividends_sign() {
     for (a, b, codes) in pairs_blocks() {
         let r = rem_pm(a, b);
@@ -440,6 +446,7 @@ fn check_div_const<R: Rounding>() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "more than 10 minutes under miri")]
 fn div_const_equals_div_pm_for_every_divisor_and_mode() {
     check_div_const::<TiesAway>();
     check_div_const::<TiesEven>();
