@@ -943,11 +943,22 @@ mod tests {
         let f = |i: usize, j: usize| {
             (((i as u64 * 2_654_435_761 + j as u64 * 40_503) % 100_003) as f32 / 100_003.0 - 0.5) * 3.7
         };
-        let (m, k, n) = (64, 1024, 48);
+        // Miri interprets every step, so it runs a small product and compares it
+        // with a plain sum. The pinned bits belong to the full size only.
+        let (m, k, n) = if cfg!(miri) { (9, 33, 10) } else { (64, 1024, 48) };
         let a: Vec<f32> = (0..m * k).map(|x| f(x / k, x % k)).collect();
         let b: Vec<f32> = (0..k * n).map(|x| f(x % n + 7, x / n)).collect();
         let mut c = vec![0.0f32; m * n];
         gemm_f32(m, n, k, 1.0, &a, k, &b, n, 0.0, &mut c, n);
+        if cfg!(miri) {
+            for (x, v) in c.iter().enumerate() {
+                let want: f64 = (0..k)
+                    .map(|l| f64::from(a[x / n * k + l]) * f64::from(b[l * n + x % n]))
+                    .sum();
+                assert!((f64::from(*v) - want).abs() < 1e-3, "element {x}: {v} against {want}");
+            }
+            return;
+        }
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for v in &c {
             for byte in v.to_bits().to_le_bytes() {
