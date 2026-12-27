@@ -1,7 +1,15 @@
+## 2026-12-27 — RESEARCH: exact folds at the width they need (DYNAMIC-CARRY-01, -02)
+
+Branch `ccr-a86d1f2f-015t11`, probe only: `examples/dynamic_width/`, `.claude/knowledge/dynamic-width-probe.md`.
+- Exact sums and dots reach f32/f64 speed when the values are stored narrow: bytes 0.04 ns per value, 24-bit money 0.05 (f64 0.10, decimal128 0.44, PostgreSQL's accumulator ported 3.3; AVX-512).
+- 281 decimal results equal PostgreSQL's NUMERIC text exactly.
+- REJECTED, measured: a proven width in lance-graph's `join_size` (the loop is 0.1 to 13 % of the call); occupancy words over integer planes; separate polarity for sums.
+- PROPOSED: the dense branch of `masked_sum_i32` in two 16-bit halves, 2.3 times faster on AVX-512, no gain on AVX2.
+
 ## 2026-12-27 — FEAT: `abakus::carry::Mixed16`, F16 or BF16 per element with one carry bit; PERF: `F16::load`
 
 Branch `ccr-a86d1f2f-015t11`. Operator's idea from 2026-12-26. Measurements: `.claude/knowledge/carry-lanes-probe.md`.
-- A mixed lane is as accurate as F16 where the values fit (8 times BF16 on weights) and as BF16 where they do not (F16 gives NaN there). Never better than the better of the two. 0.23 ns per value in a dot product, F16 0.21, BF16 0.09.
+- A mixed lane is as accurate as F16 where the values fit (8 times BF16 on weights) and as BF16 where they do not (F16 gives NaN there), measured on dot products. (Corrected the same day: a sum can beat both.) 0.23 ns per value in a dot product, F16 0.21, BF16 0.09.
 - `F16::load` no longer multiplies f32 subnormals: 0.21 ns per value for any input, before up to 4.6.
 - REJECTED, measured: i64 as f64 plus 10 carry bits. Exact, but a sum in two integer halves is 3 times faster, and the way back to i64 costs more than the product saves. The code stays in `examples/carry_lanes`.
 
