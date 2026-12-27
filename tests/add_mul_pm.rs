@@ -41,7 +41,9 @@ fn every_codeword_pair_accumulates_exactly_in_every_lane() {
         .collect();
     let mut acc = PmMac::new(1.0);
     let mut want: [Option<i128>; 64] = [None; 64];
-    for chunk in pairs.chunks(64) {
+    // Miri interprets every step: every 7th block, so all codes still occur
+    let step = if cfg!(miri) { 7 } else { 1 };
+    for chunk in pairs.chunks(64).step_by(step) {
         let a = block_of(&chunk.iter().map(|p| p.0).collect::<Vec<_>>());
         let b = block_of(&chunk.iter().map(|p| p.1).collect::<Vec<_>>());
         acc = acc.add_mul(a, b);
@@ -51,7 +53,7 @@ fn every_codeword_pair_accumulates_exactly_in_every_lane() {
             }
         }
     }
-    assert_eq!(acc.steps(), 4096);
+    assert_eq!(acc.steps(), if cfg!(miri) { 586 } else { 4096 });
     let sum = acc.finish();
     for (i, w) in want.iter().enumerate() {
         assert_eq!(sum.lane(i).map(i128::from), *w, "lane {i}");

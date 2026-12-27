@@ -33,12 +33,16 @@ fn block_of(codes: &[u16]) -> Pm {
 /// A block pair and the codeword pair of each of its lanes.
 type PairBlock = (Pm, Pm, Vec<(u16, u16)>);
 
+/// Under Miri, which interprets every step, every 7th block: all codes still
+/// occur on both sides.
 fn all_pairs() -> Vec<PairBlock> {
+    let step = if cfg!(miri) { 7 } else { 1 };
     let pairs: Vec<(u16, u16)> = (0..512u16)
         .flat_map(|a| (0..512u16).map(move |b| (a, b)))
         .collect();
     pairs
         .chunks(64)
+        .step_by(step)
         .map(|c| {
             let a: Vec<u16> = c.iter().map(|p| p.0).collect();
             let b: Vec<u16> = c.iter().map(|p| p.1).collect();
@@ -66,6 +70,11 @@ fn every_codeword_pair_matches_the_i32_oracle() {
                 assert_eq!(lane(s, i), want, "codes {:?}", codes[i]);
             }
         }
+    }
+    if cfg!(miri) {
+        assert_eq!(checked, 586 * 64);
+        assert!(over > 0);
+        return;
     }
     assert_eq!(checked, 512 * 512);
     // exactly the touched same-polarity pairs with |a| + |b| > 255
@@ -239,6 +248,11 @@ fn every_codeword_pair_difference_matches_the_i32_oracle() {
             }
         }
         assert_eq!(touched(s), touched(a) | touched(b), "touched(a - b)");
+    }
+    if cfg!(miri) {
+        assert_eq!(checked, 586 * 64);
+        assert!(over > 0);
+        return;
     }
     assert_eq!(checked, 512 * 512);
     // opposite-polarity pairs with |a| + |b| > 255 carry under subtraction

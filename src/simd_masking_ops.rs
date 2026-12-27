@@ -8147,8 +8147,15 @@ mod tests {
 
     /// Exercise one IMM over the family's standard length set, both forms,
     /// against the bit-serial reference.
+    /// Miri interprets every bit step: all 256 tables stay, on fewer lengths
+    /// (empty, tail only, whole register, both).
     fn check_ternlog_imm<const IMM: i32>() {
-        for &len in &[0usize, 1, 2, 7, 8, 9, 15, 16, 17, 31, 63, 64, 100] {
+        let lens: &[usize] = if cfg!(miri) {
+            &[0, 1, 8, 17]
+        } else {
+            &[0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 63, 64, 100]
+        };
+        for &len in lens {
             let mut seed = 0x7E12_10C0_0000_0001 ^ (IMM as u64);
             let a: Vec<u64> = (0..len).map(|_| splitmix64(&mut seed)).collect();
             let b: Vec<u64> = (0..len).map(|_| splitmix64(&mut seed)).collect();
