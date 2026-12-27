@@ -144,7 +144,8 @@ impl ReduceFn {
                 false => T::nearest(top[i]),
             })
         };
-        if T::HALF {
+        // One element gains nothing from f32 lanes, so it is folded in f64.
+        if T::HALF && len > 1 {
             let acc = self.across_fold::<T, F32x16>(row, at, len, &top);
             let total = acc.lanes();
             if total[..len].iter().all(|&v| self.trusts(v)) {
@@ -728,6 +729,17 @@ mod tests {
         near(LogSumExp, 0.0, 0.0, core::f32::consts::LN_2);
         near(L2, 3.0e30, 4.0e30, 5.0e30);
         near(Mean, 3.0e38, 3.0e38, 3.0e38);
+    }
+
+    /// f32 would lose the 1.
+    #[test]
+    fn across_folds_one_element_in_f64() {
+        for shape in [&[][..], &[1]] {
+            let x = [16_777_216.0f32, 1.0, -16_777_216.0]
+                .map(|v| ArrayD::from_elem(IxDyn(shape), BF16::from_f32_rounded(v)));
+            let y = Sum.across(&[x[0].view(), x[1].view(), x[2].view()]);
+            assert_eq!(y, Some(ArrayD::from_elem(IxDyn(shape), BF16::from_f32_rounded(1.0))));
+        }
     }
 
     #[test]
