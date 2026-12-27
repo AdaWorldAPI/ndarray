@@ -24,7 +24,7 @@ use core::simd::{u8x32 as core_u8x32, u8x64 as core_u8x64, Simd};
 /// assert_eq!(a.simd_min(b).to_array()[0], 10);
 /// # }
 /// ```
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(transparent)]
 pub struct U8x64(pub core_u8x64);
 
@@ -491,7 +491,7 @@ impl Default for U8x64 {
 /// assert_eq!(a.simd_min(b).to_array()[0], 10);
 /// # }
 /// ```
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(transparent)]
 pub struct U8x32(pub core_u8x32);
 
