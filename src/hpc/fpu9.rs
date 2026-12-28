@@ -84,6 +84,13 @@ pub enum RoundMode {
 /// ```
 pub trait Round {
     /// The rounding mode selected at monomorphization.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::fpu9::{Round, RoundMode, TiesEven};
+    /// assert_eq!(TiesEven::MODE, RoundMode::NearestTiesToEven);
+    /// ```
     const MODE: RoundMode;
 }
 
@@ -164,6 +171,14 @@ pub enum Saturation {
 /// ```
 pub trait Domain {
     /// Whether infinities are part of the datum set.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::fpu9::{Domain, Extended, Finite};
+    /// assert!(Extended::EXTENDED);
+    /// assert!(!Finite::EXTENDED);
+    /// ```
     const EXTENDED: bool;
 }
 
@@ -254,7 +269,15 @@ pub enum Fpu9Class {
 /// ```
 /// ```compile_fail
 /// use ndarray::hpc::fpu9::Fpu9;
+/// assert!(Fpu9::<10>::ZERO.is_zero());
+/// ```
+/// ```compile_fail
+/// use ndarray::hpc::fpu9::Fpu9;
 /// let _ = Fpu9::<10>::default();
+/// ```
+/// ```compile_fail
+/// use ndarray::hpc::fpu9::Fpu9;
+/// let _ = Fpu9::<0>::default();
 /// ```
 /// ```compile_fail
 /// use ndarray::hpc::fpu9::Fpu9;
