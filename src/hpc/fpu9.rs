@@ -49,6 +49,20 @@
 use core::cmp::Ordering;
 use core::fmt;
 use core::marker::PhantomData;
+/// Cross-precision conversions, numerical comparison, and arithmetic kernels.
+///
+/// Submodules extend [`Fpu9`] without touching Codec9 or the core format engine.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::fpu9::{ops::convert::convert, K9P4, K9P9, Saturation};
+///
+/// let wide: K9P4 = K9P4::from_f32(-1.5, Saturation::Finite);
+/// let narrow: K9P9 = convert(wide, Saturation::Finite);
+/// assert_eq!(narrow.to_f64(), -1.5);
+/// ```
+pub mod ops;
 
 pub use super::codec8::{TiesAway, TiesEven};
 use super::codec9::EpiLane9;
