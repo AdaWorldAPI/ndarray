@@ -35,10 +35,7 @@ use super::dyadic_parts;
 /// let b = K9P9::from_f32(0.5, Saturation::Finite);
 /// assert_eq!(mul(a, b).to_f64(), 0.5);
 /// ```
-pub fn mul<const P: u8, D: Domain, R: Round>(
-    a: Fpu9<P, D, R>,
-    b: Fpu9<P, D, R>,
-) -> Fpu9<P, D, R> {
+pub fn mul<const P: u8, D: Domain, R: Round>(a: Fpu9<P, D, R>, b: Fpu9<P, D, R>) -> Fpu9<P, D, R> {
     mul_with(a, b, Saturation::None)
 }
 
@@ -60,9 +57,7 @@ pub fn mul<const P: u8, D: Domain, R: Round>(
 /// assert_eq!(mul_with(neg_one, half, Saturation::Finite).to_f64(), -0.5);
 /// ```
 pub fn mul_with<const P: u8, D: Domain, R: Round>(
-    a: Fpu9<P, D, R>,
-    b: Fpu9<P, D, R>,
-    sat: Saturation,
+    a: Fpu9<P, D, R>, b: Fpu9<P, D, R>, sat: Saturation,
 ) -> Fpu9<P, D, R> {
     let code = if a.is_nan() || b.is_nan() {
         Fpu9::<P, D, R>::NAN_CODE
@@ -113,14 +108,10 @@ impl<const P: u8, D: Domain, R: Round> Mul for Fpu9<P, D, R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hpc::fpu9::{
-        Extended, Finite, TiesAway, TiesEven, ToOdd, TowardNegative, TowardPositive, TowardZero,
-    };
+    use crate::hpc::fpu9::{Extended, Finite, TiesAway, TiesEven, ToOdd, TowardNegative, TowardPositive, TowardZero};
 
     fn exhaustive_pairs<const P: u8, D: Domain, R: Round>() {
-        let vals: Vec<_> = (0u16..512)
-            .map(Fpu9::<P, D, R>::from_bits_masked)
-            .collect();
+        let vals: Vec<_> = (0u16..512).map(Fpu9::<P, D, R>::from_bits_masked).collect();
         for sat in [Saturation::None, Saturation::Finite, Saturation::Propagate] {
             for a in &vals {
                 for b in &vals {
