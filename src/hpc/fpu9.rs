@@ -4,6 +4,20 @@
 //! is a calibrated linear signed-magnitude codec with epistemic presence, and from
 //! any SIMD or NPU execution backend.
 //!
+//! # Example
+//!
+//! ```
+//! use ndarray::hpc::fpu9::{bridge_from_codec9, K9P4, K9P9, Saturation};
+//!
+//! let one = K9P4::from_f32(1.0, Saturation::Finite);
+//! assert_eq!(one.bits(), 0x80);
+//! // Codec9 code 0x080 at scale 1/128 is negative -1.0 (P=0, M=128), and TOUCHED.
+//! let b = bridge_from_codec9(0x080).unwrap();
+//! assert!(b.present()); // touchedness is true even though Codec9's P bit is 0
+//! assert_eq!(b.value().to_f32(), -1.0);
+//! assert!(K9P9::from_bits(0x100).unwrap().is_nan());
+//! ```
+//!
 //! # Pinned sources and scope labels
 //!
 //! - IEEE P3109 draft D1 (July 2026), sections 3.1, 4.7.2–4.7.6 and A.5, read from
@@ -44,6 +58,10 @@ use super::codec9::EpiLane9;
 /// Variants follow P3109 D1 section 4.7.4. Stochastic rounding is intentionally
 /// omitted until a reproducible random-bit source contract is specified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_ne!(RoundMode::TowardZero, RoundMode::NearestTiesToEven);
+/// ```
 pub enum RoundMode {
     /// Toward zero (`TowardZero`).
     TowardZero,
@@ -60,6 +78,10 @@ pub enum RoundMode {
 }
 
 /// Compile-time rounding marker for [`Fpu9`].
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(TiesEven::MODE, RoundMode::NearestTiesToEven);
+/// ```
 pub trait Round {
     /// The rounding mode selected at monomorphization.
     const MODE: RoundMode;
@@ -74,15 +96,31 @@ impl Round for TiesAway {
 
 /// Marker for `TowardZero`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(TowardZero::MODE, RoundMode::TowardZero);
+/// ```
 pub struct TowardZero;
 /// Marker for `TowardPositive`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(TowardPositive::MODE, RoundMode::TowardPositive);
+/// ```
 pub struct TowardPositive;
 /// Marker for `TowardNegative`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(TowardNegative::MODE, RoundMode::TowardNegative);
+/// ```
 pub struct TowardNegative;
 /// Marker for `ToOdd`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(ToOdd::MODE, RoundMode::ToOdd);
+/// ```
 pub struct ToOdd;
 
 impl Round for TowardZero {
@@ -102,6 +140,11 @@ impl Round for ToOdd {
 ///
 /// Rounding to precision always runs before saturation (D1 section 4.7.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_ne!(Saturation::None, Saturation::Finite);
+/// assert_ne!(Saturation::Finite, Saturation::Propagate);
+/// ```
 pub enum Saturation {
     /// `SatNone`: overflow follows the rounding direction, then infinity in an
     /// Extended domain or NaN in a Finite domain.
@@ -114,6 +157,11 @@ pub enum Saturation {
 }
 
 /// Compile-time domain marker for [`Fpu9`].
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert!(Extended::EXTENDED);
+/// assert!(!Finite::EXTENDED);
+/// ```
 pub trait Domain {
     /// Whether infinities are part of the datum set.
     const EXTENDED: bool;
@@ -121,9 +169,19 @@ pub trait Domain {
 
 /// Finite-only domain (no infinity code points).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// let _: Finite = Default::default();
+/// assert!(!Finite::EXTENDED);
+/// ```
 pub struct Finite;
 /// Extended domain (`+inf` and `-inf` code points present).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// let _: Extended = Default::default();
+/// assert!(Extended::EXTENDED);
+/// ```
 pub struct Extended;
 
 impl Domain for Finite {
@@ -135,6 +193,10 @@ impl Domain for Extended {
 
 /// Floating-point datum classification, mirroring P3109 group-M classes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(K9P9::from_bits(0x100).unwrap().class(), Fpu9Class::Nan);
+/// ```
 pub enum Fpu9Class {
     /// The unique positive zero code `0x000`.
     Zero,
@@ -178,24 +240,76 @@ pub enum Fpu9Class {
 /// use ndarray::hpc::fpu9::Fpu9;
 /// let _ = Fpu9::<10>::from_bits(0);
 /// ```
+/// ```compile_fail
+/// use ndarray::hpc::fpu9::Fpu9;
+/// let _ = Fpu9::<0>::from_bits_masked(0);
+/// ```
+/// ```compile_fail
+/// use ndarray::hpc::fpu9::Fpu9;
+/// let _ = Fpu9::<10>::from_bits_masked(0);
+/// ```
+/// ```compile_fail
+/// use ndarray::hpc::fpu9::Fpu9;
+/// assert!(Fpu9::<0>::ZERO.is_zero());
+/// ```
+/// ```compile_fail
+/// use ndarray::hpc::fpu9::Fpu9;
+/// let _ = Fpu9::<10>::default();
+/// ```
+/// ```compile_fail
+/// use ndarray::hpc::fpu9::Fpu9;
+/// let _ = Fpu9::<0>::max_finite_value();
+/// ```
+/// ```compile_fail
+/// use ndarray::hpc::fpu9::Fpu9;
+/// let _ = Fpu9::<10>::max_finite_value();
+/// ```
 pub struct Fpu9<const P: u8, D: Domain = Finite, R: Round = TiesEven> {
     code: u16,
     _params: PhantomData<(D, R)>,
 }
 
 /// Precision-1 signed 9-bit format (`1` sign, `8` exponent, `0` explicit fraction).
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(K9P1::from_f32(1.0, Saturation::Finite).bits(), 128);
+/// ```
 pub type K9P1 = Fpu9<1>;
 /// Precision-3 signed 9-bit format (`1` sign, `6` exponent, `2` fraction).
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(K9P3::from_f32(1.0, Saturation::Finite).bits(), 128);
+/// ```
 pub type K9P3 = Fpu9<3>;
 /// Precision-4 signed 9-bit format (`1` sign, `5` exponent, `3` fraction).
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(K9P4::from_f32(1.0, Saturation::Finite).bits(), 128);
+/// ```
 pub type K9P4 = Fpu9<4>;
 /// Precision-5 signed 9-bit format (`1` sign, `4` exponent, `4` fraction).
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(K9P5::from_f32(1.0, Saturation::Finite).bits(), 128);
+/// ```
 pub type K9P5 = Fpu9<5>;
 /// Precision-7 signed 9-bit format (`1` sign, `2` exponent, `6` fraction).
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(K9P7::from_f32(1.0, Saturation::Finite).bits(), 128);
+/// ```
 pub type K9P7 = Fpu9<7>;
 /// Precision-8 signed 9-bit format (`1` sign, `1` exponent, `7` fraction).
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(K9P8::from_f32(1.0, Saturation::Finite).bits(), 128);
+/// ```
 pub type K9P8 = Fpu9<8>;
 /// Precision-9 signed 9-bit **FPU9 extension** (`1` sign, `0` exponent, `8` fraction).
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// assert_eq!(K9P9::from_f32(1.0, Saturation::Finite).bits(), 128);
+/// ```
 pub type K9P9 = Fpu9<9>;
 
 impl<const P: u8, D: Domain, R: Round> Copy for Fpu9<P, D, R> {}
@@ -237,33 +351,90 @@ impl<const P: u8, D: Domain, R: Round> From<Fpu9<P, D, R>> for f32 {
 
 impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
     /// Bit width of the format.
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P4::WIDTH, 9);
+    /// ```
     pub const WIDTH: u8 = 9;
     /// Sign field width.
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P4::SIGN_BITS, 1);
+    /// ```
     pub const SIGN_BITS: u8 = 1;
     /// Trailing significand (explicit fraction) field width `P - 1`.
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P4::FRACTION_BITS, 3);
+    /// ```
     pub const FRACTION_BITS: u8 = P - 1;
     /// Exponent field width `9 - P`.
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P4::EXPONENT_BITS, 5);
+    /// ```
     pub const EXPONENT_BITS: u8 = 9 - P;
     /// Precision `P`.
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P4::PRECISION, 4);
+    /// ```
     pub const PRECISION: u8 = P;
     /// Exponent bias `2^(8-P)` for standard signed `P = 1..=8`, and `0` for `P = 9`.
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!((K9P4::BIAS, K9P9::BIAS), (16, 0));
+    /// ```
     pub const BIAS: i32 = if P < 9 { 1i32 << (8 - P) } else { 0 };
     /// Canonical NaN code point.
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::from_bits(K9P9::NAN_CODE).unwrap().to_f64().is_nan(), true);
+    /// ```
     pub const NAN_CODE: u16 = 0x100;
     /// Positive zero code point.
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::from_bits(K9P9::ZERO_CODE).unwrap().bits(), 0);
+    /// ```
     pub const ZERO_CODE: u16 = 0x000;
     /// Positive infinity code point (valid in `D = Extended`).
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// let t = Fpu9::<4, Extended>::from_bits(Fpu9::<4, Extended>::POS_INF_CODE).unwrap();
+    /// assert!(t.is_infinite());
+    /// ```
     pub const POS_INF_CODE: u16 = 0x0ff;
     /// Negative infinity code point (valid in `D = Extended`).
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// let t = Fpu9::<4, Extended>::from_bits(Fpu9::<4, Extended>::NEG_INF_CODE).unwrap();
+    /// assert!(t.is_infinite() && t.to_f64().is_sign_negative());
+    /// ```
     pub const NEG_INF_CODE: u16 = 0x1ff;
     /// Code point of the largest positive finite datum (`0x0fe` Extended, `0x0ff` Finite).
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(Fpu9::<4, Finite>::MAX_FINITE_CODE, 0x0ff);
+    /// assert_eq!(Fpu9::<4, Extended>::MAX_FINITE_CODE, 0x0fe);
+    /// ```
     pub const MAX_FINITE_CODE: u16 = if D::EXTENDED { 0x0fe } else { 0x0ff };
 
     /// The unique `+0` value.
-    pub const ZERO: Self = Self {
-        code: 0,
-        _params: PhantomData,
-    };
+    ///
+    /// ```
+    /// use ndarray::hpc::fpu9::K9P9;
+    /// assert_eq!(K9P9::ZERO.bits(), 0);
+    /// ```
+    pub const ZERO: Self = Self::validated_zero();
+
+    const fn validated_zero() -> Self {
+        const { Self::assert_valid() };
+        Self {
+            code: 0,
+            _params: PhantomData,
+        }
+    }
 
     #[inline(always)]
     const fn assert_valid() {
@@ -272,6 +443,11 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
 
     /// Constructs a value from a 9-bit code point, refusing `code > 511`.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::from_bits(0x180).unwrap().bits(), 0x180);
+    /// assert!(K9P9::from_bits(0x200).is_none());
+    /// ```
     pub fn from_bits(code: u16) -> Option<Self> {
         const { Self::assert_valid() };
         (code <= 0x1ff).then(|| Self {
@@ -283,7 +459,12 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
     /// Constructs from the low 9 bits by masking; the caller's packed carrier
     /// contract is responsible for not treating high bits as additional codes.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::from_bits_masked(0x380).bits(), 0x180);
+    /// ```
     pub const fn from_bits_masked(code: u16) -> Self {
+        const { Self::assert_valid() };
         Self {
             code: code & 0x1ff,
             _params: PhantomData,
@@ -292,12 +473,20 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
 
     /// Returns the 9-bit code point (`0..=511`).
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::from_bits(0x0ff).unwrap().bits(), 0x0ff);
+    /// ```
     pub const fn bits(self) -> u16 {
         self.code
     }
 
     /// Decodes to `f64` exactly. NaN is canonical positive quiet NaN.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::from_bits(0x100 ^ 0x80).unwrap().to_f64(), -1.0);
+    /// ```
     pub fn to_f64(self) -> f64 {
         const { Self::assert_valid() };
         if self.is_nan() {
@@ -320,12 +509,20 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
 
     /// Decodes to `f32` exactly (all FPU9 magnitudes fit `f32` precision and range).
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P4::from_bits(0x80).unwrap().to_f32(), 1.0);
+    /// ```
     pub fn to_f32(self) -> f32 {
         self.to_f64() as f32
     }
 
     /// Classifies the datum using its code fields.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P4::from_bits(1).unwrap().class(), Fpu9Class::Subnormal);
+    /// ```
     pub fn class(self) -> Fpu9Class {
         const { Self::assert_valid() };
         if self.is_nan() {
@@ -348,24 +545,42 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
 
     /// Whether the code is the canonical NaN (`0x100`).
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert!(K9P9::from_bits(0x100).unwrap().is_nan());
+    /// assert!(!K9P9::ZERO.is_nan());
+    /// ```
     pub const fn is_nan(self) -> bool {
         self.code == Self::NAN_CODE
     }
 
     /// Whether the code is `+inf` or `-inf` (never true in the Finite domain).
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert!(Fpu9::<4, Extended>::from_bits(0x0ff).unwrap().is_infinite());
+    /// ```
     pub const fn is_infinite(self) -> bool {
         D::EXTENDED && (self.code == Self::POS_INF_CODE || self.code == Self::NEG_INF_CODE)
     }
 
     /// Whether the code encodes a finite datum (false for NaN and infinities).
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert!(K9P4::ZERO.is_finite());
+    /// assert!(!K9P4::from_bits(0x100).unwrap().is_finite());
+    /// ```
     pub const fn is_finite(self) -> bool {
         !self.is_nan() && !self.is_infinite()
     }
 
     /// Whether the code is the unique `+0`.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert!(K9P9::ZERO.is_zero());
+    /// ```
     pub const fn is_zero(self) -> bool {
         self.code == 0
     }
@@ -373,6 +588,10 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
     /// Whether the raw sign bit is set. The NaN code `0x100` also has its raw
     /// sign bit set; use [`Self::is_nan`] to distinguish it from negatives.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert!(K9P9::from_bits(0x180).unwrap().is_sign_negative());
+    /// ```
     pub const fn is_sign_negative(self) -> bool {
         self.code & 0x100 != 0
     }
@@ -382,6 +601,10 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
     /// Because FPU9's sole NaN code is `0x100`, clearing the sign bit alone would
     /// turn NaN into `+0`; that trap is handled explicitly.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::from_bits(0x180).unwrap().abs().bits(), 0x80);
+    /// ```
     pub const fn abs(self) -> Self {
         if self.is_nan() {
             self
@@ -398,6 +621,11 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
     /// This is deliberately NOT `bits ^ 0x100`: XOR alone would turn `+0`
     /// (`0x000`) into NaN (`0x100`) and NaN back into `+0`.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::from_bits(0x080).unwrap().neg().bits(), 0x180);
+    /// assert_eq!(K9P9::ZERO.neg().bits(), 0);
+    /// ```
     pub const fn neg(self) -> Self {
         if self.is_nan() || self.is_zero() {
             self
@@ -417,6 +645,10 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
     /// of two, so ties and half-minimum-subnormal cases do not depend on an
     /// intermediate floating-point rounding.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::from_f64(-0.5, Saturation::Finite).bits(), 0x140);
+    /// ```
     pub fn from_f64(value: f64, sat: Saturation) -> Self {
         const { Self::assert_valid() };
         let bits = value.to_bits();
@@ -447,13 +679,22 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
 
     /// Projects an `f32` into this format exactly as `from_f64(f64::from(value))`.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P4::from_f32(1.0, Saturation::Finite).bits(), 0x80);
+    /// ```
     pub fn from_f32(value: f32, sat: Saturation) -> Self {
         Self::from_f64(f64::from(value), sat)
     }
 
     /// Largest finite value `M_hi`.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// assert_eq!(K9P9::max_finite_value(), 255.0 / 128.0);
+    /// ```
     pub fn max_finite_value() -> f64 {
+        const { Self::assert_valid() };
         Self::decode_magnitude_of(Self::MAX_FINITE_CODE & 0xff)
     }
 
@@ -592,6 +833,13 @@ impl<const P: u8, D: Domain, R: Round> Fpu9<P, D, R> {
 }
 
 /// Codec9 calibration scale at which each unit is `1/128`, matching `Fpu9<9>` `m/128`.
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// use ndarray::hpc::codec9::Codec9Runtime;
+/// use ndarray::hpc::codec8::TiesEven as C9TiesEven;
+/// let c = Codec9Runtime::<C9TiesEven>::new(CODEC9_K9P9_SCALE).unwrap();
+/// assert_eq!(c.scale(), 0.0078125);
+/// ```
 pub const CODEC9_K9P9_SCALE: f32 = 1.0 / 128.0;
 
 /// A Codec9 bridge result carrying numerical code and epistemic presence separately.
@@ -600,6 +848,11 @@ pub const CODEC9_K9P9_SCALE: f32 = 1.0 / 128.0;
 /// cannot by itself distinguish a Codec9 never-touched lane from a touched NaN
 /// that some other producer placed into an FPU9 population.
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// let b = bridge_from_codec9(0x100).unwrap(); // Codec9 touched +0
+/// assert!(b.present() && b.value().is_zero());
+/// ```
 pub struct K9P9BridgeLane {
     value: K9P9,
     present: bool,
@@ -608,18 +861,37 @@ pub struct K9P9BridgeLane {
 impl K9P9BridgeLane {
     /// Numerical FPU9 code (`Codec9 code ^ 0x100`).
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// let b = bridge_from_codec9(0x080).unwrap(); // negative -1.0 at scale 1/128
+    /// assert_eq!(b.value().bits(), 0x180);
+    /// ```
     pub const fn value(self) -> K9P9 {
         self.value
     }
 
     /// Epistemic presence plane (`false` iff the source was Codec9 never-touched).
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// use ndarray::hpc::codec9::EpiLane9;
+    /// let lane = EpiLane9::from_codeword(0x080).unwrap(); // P=0, M=128
+    /// assert!(!lane.presence()); // Codec9 P bit is polarity: 0 for negative
+    /// let b = bridge_from_codec9(0x080).unwrap();
+    /// assert!(b.present()); // touchedness is true for this negative lane
+    /// ```
     pub const fn present(self) -> bool {
         self.present
     }
 
     /// Decomposes into `(Fpu9 value, presence bit)`.
     #[must_use]
+    /// ```
+    /// use ndarray::hpc::fpu9::*;
+    /// let (v, present) = bridge_from_codec9(0x080).unwrap().into_parts();
+    /// assert!(present);
+    /// assert_eq!(v.to_f32(), -1.0);
+    /// ```
     pub const fn into_parts(self) -> (K9P9, bool) {
         (self.value, self.present)
     }
@@ -633,6 +905,13 @@ impl K9P9BridgeLane {
 /// maps to FPU9 `0x000` with `present = true`. Returns `None` only when
 /// `code > 511`.
 #[must_use]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// // Codec9 -128 (code 0x080, scale 1/128) decodes to -1.0 and is touched.
+/// let b = bridge_from_codec9(0x080).unwrap();
+/// assert!(b.present() && b.value().to_f32() == -1.0);
+/// assert_eq!(bridge_from_codec9(0x000).unwrap().present(), false); // only never touched
+/// ```
 pub fn bridge_from_codec9(code: u16) -> Option<K9P9BridgeLane> {
     let lane = EpiLane9::from_codeword(code)?;
     let present = !lane.never_touched();
@@ -651,6 +930,12 @@ pub fn bridge_from_codec9(code: u16) -> Option<K9P9BridgeLane> {
 ///   silently become Codec9's never-touched sentinel. If a consumer wants to
 ///   treat NaN as missing, it must do so in its own explicit policy layer.
 #[must_use]
+/// ```
+/// use ndarray::hpc::fpu9::*;
+/// let neg = K9P9::from_bits(0x180).unwrap(); // Fpu9 -1.0 -> Codec9 0x080 (-1.0)
+/// assert_eq!(bridge_to_codec9(neg, true).unwrap().codeword(), 0x080);
+/// assert!(bridge_to_codec9(K9P9::from_bits(0x100).unwrap(), true).is_none());
+/// ```
 pub fn bridge_to_codec9(value: K9P9, present: bool) -> Option<EpiLane9> {
     if present {
         if value.is_nan() {
