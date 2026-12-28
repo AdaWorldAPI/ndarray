@@ -54,8 +54,15 @@ impl BF16 {
     ///
     /// This is the higher-quality conversion; prefer it when precision
     /// matters. In rustyblas the rounding variant is simply called `from_f32`.
+    ///
+    /// NaN stays NaN: the sign and the upper payload bits are kept and the
+    /// quiet bit is set, as `_mm512_cvtneps_pbh` does.
     pub fn from_f32_rounded(v: f32) -> Self {
         let bits = v.to_bits();
+        if v.is_nan() {
+            // Rounding a payload could carry into the sign or drop all of it.
+            return BF16((bits >> 16) as u16 | 0x0040);
+        }
         let round_bit = (bits >> 15) & 1;
         let sticky = if bits & 0x7FFF != 0 { 1u32 } else { 0 };
         let rounded = (bits >> 16).wrapping_add(round_bit & (sticky | ((bits >> 16) & 1)));
@@ -931,6 +938,28 @@ mod tests {
         // Row 0: 128*1+128*0=128, 128*0+128*1=128
         assert_eq!(c[0], 128);
         assert_eq!(c[1], 128);
+    }
+
+    /// Every upper half with the lower halves at the rounding edges.
+    #[test]
+    fn bf16_rounding_keeps_nan_and_the_sign() {
+        let step = if cfg!(miri) { 251 } else { 1 };
+        for hi in (0..=0xFFFFu32)
+            .step_by(step)
+            .chain([0x7F80, 0x7FFF, 0xFF80, 0xFFFF])
+        {
+            for lo in [0, 1, 0x7FFF, 0x8000, 0x8001, 0xFFFF] {
+                let v = f32::from_bits(hi << 16 | lo);
+                let r = BF16::from_f32_rounded(v);
+                let w = r.to_f32();
+                assert_eq!(w.is_nan(), v.is_nan(), "{:#010x} gave {:#06x}", v.to_bits(), r.0);
+                assert_eq!(w.is_sign_negative(), v.is_sign_negative(), "{:#010x} gave {:#06x}", v.to_bits(), r.0);
+                if v.is_nan() {
+                    // The quiet bit set, the rest of the upper half unchanged.
+                    assert_eq!(u32::from(r.0), hi | 0x0040);
+                }
+            }
+        }
     }
 
     #[test]
