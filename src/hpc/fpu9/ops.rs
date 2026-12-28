@@ -19,6 +19,8 @@
 pub mod compare;
 /// Exact cross-precision and cross-domain conversion.
 pub mod convert;
+/// Fast integer-dyadic multiplication (single rounding, XOR sign, canonical `+0`).
+pub mod mul;
 
 /// Exact dyadic decomposition of a non-NaN, non-infinity magnitude code:
 /// returns `(S, E2)` such that the value magnitude is `S * 2^E2`.
