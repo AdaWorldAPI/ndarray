@@ -15,7 +15,11 @@ fn order_key(bits: u16) -> i32 {
     // negating the magnitude code gives a strictly increasing integer key
     // across negative values (0x1ff -> -255 up to 0x101 -> -1), then +0 -> 0.
     let mag = i32::from(bits & 0xff);
-    if bits & 0x100 != 0 { -mag } else { mag }
+    if bits & 0x100 != 0 {
+        -mag
+    } else {
+        mag
+    }
 }
 
 /// IEEE-style partial numerical comparison: returns `None` if either input is NaN.
@@ -33,10 +37,7 @@ fn order_key(bits: u16) -> i32 {
 /// assert_eq!(partial_cmp(nan, neg), None);
 /// assert_eq!(partial_cmp(neg, K9P9::ZERO), Some(Ordering::Less));
 /// ```
-pub fn partial_cmp<const P: u8, D: Domain, R: Round>(
-    a: Fpu9<P, D, R>,
-    b: Fpu9<P, D, R>,
-) -> Option<Ordering> {
+pub fn partial_cmp<const P: u8, D: Domain, R: Round>(a: Fpu9<P, D, R>, b: Fpu9<P, D, R>) -> Option<Ordering> {
     if a.is_nan() || b.is_nan() {
         None
     } else {
@@ -58,10 +59,7 @@ pub fn partial_cmp<const P: u8, D: Domain, R: Round>(
 /// assert_eq!(total_cmp(K9P9::ZERO, nan), Ordering::Less);
 /// assert_eq!(total_cmp(nan, nan), Ordering::Equal);
 /// ```
-pub fn total_cmp<const P: u8, D: Domain, R: Round>(
-    a: Fpu9<P, D, R>,
-    b: Fpu9<P, D, R>,
-) -> Ordering {
+pub fn total_cmp<const P: u8, D: Domain, R: Round>(a: Fpu9<P, D, R>, b: Fpu9<P, D, R>) -> Ordering {
     match (a.is_nan(), b.is_nan()) {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
@@ -76,22 +74,18 @@ mod tests {
     use crate::hpc::fpu9::{Extended, Finite};
 
     fn exhaustive_for<const P: u8, D: Domain>() {
-        let vals: Vec<_> = (0u16..512)
-            .map(Fpu9::<P, D>::from_bits_masked)
-            .collect();
+        let vals: Vec<_> = (0u16..512).map(Fpu9::<P, D>::from_bits_masked).collect();
         for a in &vals {
             for b in &vals {
-                assert_eq!(
-                    partial_cmp(*a, *b),
-                    a.to_f64().partial_cmp(&b.to_f64()),
-                    "partial_cmp mismatch"
-                );
+                assert_eq!(partial_cmp(*a, *b), a.to_f64().partial_cmp(&b.to_f64()), "partial_cmp mismatch");
             }
         }
         // Total order sanity: antisymmetry and transitivity on sorted vector.
         let mut sorted = vals.clone();
         sorted.sort_by(|a, b| total_cmp(*a, *b));
-        assert!(sorted[..511].windows(2).all(|w| total_cmp(w[0], w[1]) != Ordering::Greater));
+        assert!(sorted[..511]
+            .windows(2)
+            .all(|w| total_cmp(w[0], w[1]) != Ordering::Greater));
         assert!(sorted[511].is_nan());
     }
 

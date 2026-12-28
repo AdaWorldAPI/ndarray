@@ -24,16 +24,8 @@ use super::dyadic_parts;
 /// let dst: K9P4 = convert(src, Saturation::Finite);
 /// assert_eq!(dst.to_f64(), 1.5);
 /// ```
-pub fn convert<
-    const PD: u8,
-    DD: Domain,
-    RD: Round,
-    const PS: u8,
-    DS: Domain,
-    RS: Round,
->(
-    src: Fpu9<PS, DS, RS>,
-    sat: Saturation,
+pub fn convert<const PD: u8, DD: Domain, RD: Round, const PS: u8, DS: Domain, RS: Round>(
+    src: Fpu9<PS, DS, RS>, sat: Saturation,
 ) -> Fpu9<PD, DD, RD> {
     let code = if src.is_nan() {
         Fpu9::<PD, DD, RD>::NAN_CODE
@@ -61,10 +53,7 @@ impl<const PS: u8, DS: Domain, RS: Round> Fpu9<PS, DS, RS> {
     /// let dst: Fpu9<4, Extended> = src.convert_to(Saturation::Finite);
     /// assert_eq!(dst.to_f64(), -1.0);
     /// ```
-    pub fn convert_to<const PD: u8, DD: Domain, RD: Round>(
-        self,
-        sat: Saturation,
-    ) -> Fpu9<PD, DD, RD> {
+    pub fn convert_to<const PD: u8, DD: Domain, RD: Round>(self, sat: Saturation) -> Fpu9<PD, DD, RD> {
         convert(self, sat)
     }
 }
@@ -72,9 +61,7 @@ impl<const PS: u8, DS: Domain, RS: Round> Fpu9<PS, DS, RS> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hpc::fpu9::{
-        Extended, Finite, TiesAway, TiesEven, ToOdd, TowardNegative, TowardPositive, TowardZero,
-    };
+    use crate::hpc::fpu9::{Extended, Finite, TiesAway, TiesEven, ToOdd, TowardNegative, TowardPositive, TowardZero};
 
     fn check_pair<const PS: u8, const PD: u8, DS: Domain, DD: Domain, RD: Round>() {
         let sats = [Saturation::None, Saturation::Finite, Saturation::Propagate];
@@ -84,11 +71,7 @@ mod tests {
                 // `src` carries RS = TiesEven; convert uses PS/DS from src.
                 let got: Fpu9<PD, DD, RD> = convert(src, sat);
                 let want: Fpu9<PD, DD, RD> = Fpu9::<PD, DD, RD>::from_f64(src.to_f64(), sat);
-                assert_eq!(
-                    got.bits(),
-                    want.bits(),
-                    "convert mismatch PS={PS} PD={PD} src={bits:#x} sat={sat:?}"
-                );
+                assert_eq!(got.bits(), want.bits(), "convert mismatch PS={PS} PD={PD} src={bits:#x} sat={sat:?}");
                 if src.is_nan() {
                     assert!(got.is_nan());
                 }
