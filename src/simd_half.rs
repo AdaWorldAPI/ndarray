@@ -10,13 +10,50 @@
 
 use crate::hpc::quantized::{BF16, F16};
 
+/// `a * b + c` rounded to odd: the exact value when it is an f32, otherwise the
+/// one of its two f32 neighbors whose last mantissa bit is 1.
+///
+/// For BF16 or F16 operands, narrowing this with `from_f32_rounded` rounds the
+/// exact `a * b + c` once. Rounding to nearest here instead would round twice: a
+/// value just beside the midpoint of two 16-bit floats can land on it, and the
+/// tie then goes the wrong way. An odd last bit is never such a midpoint.
+#[inline(always)]
+fn mul_add_odd_f32(a: f32, b: f32, c: f32) -> f32 {
+    // Exact: at most 22 significant bits, far inside the f64 exponent range.
+    let p = f64::from(a) * f64::from(b);
+    let c = f64::from(c);
+    // `sum + err` is the exact `p + c`.
+    let sum = p + c;
+    let t = sum - p;
+    let err = (p - (sum - t)) + (c - t);
+    if !sum.is_finite() {
+        return sum as f32;
+    }
+    let inexact = err != 0.0 && sum.to_bits() & 1 == 0;
+    let away = (err > 0.0) == (sum > 0.0);
+    let odd = f64::from_bits(match (inexact, away) {
+        (false, _) => sum.to_bits(),
+        (true, true) => sum.to_bits() + 1,
+        (true, false) => sum.to_bits() - 1,
+    });
+    let near = odd as f32;
+    let wide = f64::from(near);
+    let bits = near.to_bits();
+    f32::from_bits(match (wide != odd && bits & 1 == 0, wide.abs() < odd.abs()) {
+        (false, _) => bits,
+        (true, true) => bits + 1,
+        (true, false) => bits - 1,
+    })
+}
+
 // ============================================================================
 // BF16x16 — 16-lane BFloat16 vector
 // ============================================================================
 
 /// 16 × BF16 packed into a scalar array.
 ///
-/// All arithmetic operates via f32 upcast → op → BF16 downcast (round-to-nearest-even).
+/// All arithmetic widens to f32, computes, and narrows (round-to-nearest-even).
+/// Each result is the exact one rounded once.
 #[derive(Clone, Copy, Debug)]
 pub struct BF16x16([u16; 16]);
 
@@ -88,7 +125,7 @@ impl BF16x16 {
 
     /// Fused multiply-add: `self[i] * b[i] + c[i]` for each lane.
     ///
-    /// Uses f32 FMA for maximum precision in the intermediate result.
+    /// The exact result is rounded once, to nearest with ties to even.
     #[inline]
     pub fn fma(self, b: Self, c: Self) -> Self {
         let mut out = [0u16; 16];
@@ -96,7 +133,7 @@ impl BF16x16 {
             let av = BF16(self.0[i]).to_f32();
             let bv = BF16(b.0[i]).to_f32();
             let cv = BF16(c.0[i]).to_f32();
-            out[i] = BF16::from_f32_rounded(crate::simd::mul_add_f32(av, bv, cv)).0;
+            out[i] = BF16::from_f32_rounded(mul_add_odd_f32(av, bv, cv)).0;
         }
         BF16x16(out)
     }
@@ -211,7 +248,7 @@ impl F16x16 {
 
     /// Fused multiply-add: `self[i] * b[i] + c[i]` for each lane.
     ///
-    /// Uses f32 FMA for maximum precision in the intermediate result.
+    /// The exact result is rounded once, to nearest with ties to even.
     #[inline]
     pub fn fma(self, b: Self, c: Self) -> Self {
         let mut out = [0u16; 16];
@@ -219,7 +256,7 @@ impl F16x16 {
             let av = F16(self.0[i]).to_f32();
             let bv = F16(b.0[i]).to_f32();
             let cv = F16(c.0[i]).to_f32();
-            out[i] = F16::from_f32_rounded(crate::simd::mul_add_f32(av, bv, cv)).0;
+            out[i] = F16::from_f32_rounded(mul_add_odd_f32(av, bv, cv)).0;
         }
         F16x16(out)
     }
@@ -969,5 +1006,158 @@ mod tests {
             "cast_f16_to_f32_batch must not modify MXCSR (got 0x{:08x} before, 0x{:08x} after)",
             mxcsr_before, mxcsr_after
         );
+    }
+
+    // ── `fma` against integer arithmetic: the exact value, rounded once ──────
+
+    /// Mantissa and exponent field widths.
+    const F16_BITS: (i32, i32) = (10, 5);
+    const BF16_BITS: (i32, i32) = (7, 8);
+
+    /// `(m, e)` with value `m * 2^e`, or `None` for infinity and NaN.
+    fn exact(bits: u16, (mb, eb): (i32, i32)) -> Option<(i128, i32)> {
+        let field = i32::from(bits & 0x7FFF) >> mb;
+        let frac = i128::from(bits) & ((1 << mb) - 1);
+        let least = 2 - (1 << (eb - 1)) - mb;
+        let (m, e) = match field {
+            0 => (frac, least),
+            f if f == (1 << eb) - 1 => return None,
+            f => (frac | 1 << mb, least + f - 1),
+        };
+        Some((if bits >> 15 == 1 { -m } else { m }, e))
+    }
+
+    /// The nearest 16-bit float to `m * 2^e`, ties to even; `m` is not 0.
+    fn nearest(m: i128, e: i32, (mb, eb): (i32, i32)) -> u16 {
+        let a = m.unsigned_abs();
+        let least = 2 - (1 << (eb - 1)) - mb;
+        let ulp = (a.ilog2() as i32 + e - mb).max(least);
+        let q = match ulp - e {
+            up @ ..=0 => a << -up,
+            127.. => 0,
+            down => {
+                let (q, rest, half) = (a >> down, a & ((1 << down) - 1), 1 << (down - 1));
+                q + u128::from(rest > half || (rest == half && q & 1 == 1))
+            }
+        };
+        let inf = ((1u128 << eb) - 1) << mb;
+        let bits = ((((ulp - least) as u128) << mb) + q).min(inf);
+        bits as u16 | if m < 0 { 0x8000 } else { 0 }
+    }
+
+    /// `a * b + c` rounded once. `None` where a term is not finite, where the
+    /// sum is 0, or where the terms are too far apart for the integers here.
+    fn fma_once(a: u16, b: u16, c: u16, bits: (i32, i32)) -> Option<u16> {
+        let ((ma, ea), (mb, eb), (mc, ec)) = (exact(a, bits)?, exact(b, bits)?, exact(c, bits)?);
+        let (p, ep) = (ma * mb, ea + eb);
+        let e = ep.min(ec);
+        if ep.max(ec) - e > 100 {
+            return None;
+        }
+        let sum = (p << (ep - e)) + (mc << (ec - e));
+        (sum != 0).then(|| nearest(sum, e, bits))
+    }
+
+    /// Random operands; half the time `c` is close to the product in size, where
+    /// the wide sum most often lies beside a midpoint.
+    fn check_fma(bits: (i32, i32), wide: fn(u16) -> f32, fma: fn([[u16; 16]; 3]) -> [u16; 16]) {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let blocks = if cfg!(miri) { 20 } else { 60_000 };
+        let mut checked = 0;
+        for _ in 0..blocks {
+            let mut x = [[0u16; 16]; 3];
+            for i in 0..16 {
+                let w = next();
+                let (a, b, far) = (w as u16, (w >> 16) as u16, (w >> 32) as u16);
+                let near = f64::from(wide(a)) * f64::from(wide(b)) * 2f64.powi((w >> 48) as i32 % 24 - 12);
+                let near = near as f32;
+                let near = match bits {
+                    F16_BITS => F16::from_f32_rounded(near).0,
+                    _ => BF16::from_f32_rounded(near).0,
+                } ^ (far & 0x8003);
+                (x[0][i], x[1][i]) = (a, b);
+                x[2][i] = if w >> 63 == 1 { far } else { near };
+            }
+            let got = fma(x);
+            for i in 0..16 {
+                let [a, b, c] = [x[0][i], x[1][i], x[2][i]];
+                let Some(want) = fma_once(a, b, c, bits) else {
+                    continue;
+                };
+                checked += 1;
+                let g = got[i];
+                assert_eq!(g, want, "fma({a:#06x}, {b:#06x}, {c:#06x}) = {g:#06x}, not {want:#06x}");
+            }
+        }
+        assert!(checked > blocks * 8, "only {checked} of {} lanes checked", blocks * 16);
+    }
+
+    fn f16_fma(x: [[u16; 16]; 3]) -> [u16; 16] {
+        let [a, b, c] = x.map(F16x16);
+        a.fma(b, c).0
+    }
+
+    fn bf16_fma(x: [[u16; 16]; 3]) -> [u16; 16] {
+        let [a, b, c] = x.map(BF16x16);
+        a.fma(b, c).0
+    }
+
+    #[test]
+    fn f16x16_fma_rounds_the_exact_result_once() {
+        check_fma(F16_BITS, |v| F16(v).to_f32(), f16_fma);
+    }
+
+    #[test]
+    fn bf16x16_fma_rounds_the_exact_result_once() {
+        check_fma(BF16_BITS, |v| BF16(v).to_f32(), bf16_fma);
+    }
+
+    /// Exactly -160.0625 is the midpoint of two F16 values, and the sum here is
+    /// just beyond it. f32 rounds it onto the midpoint; f64 does the same to the
+    /// BF16 sum.
+    #[test]
+    fn fma_beside_a_midpoint_goes_to_the_nearer_value() {
+        let x = [-0.039_947_51f32, -1.564_453_1, -160.125].map(|v| F16::from_f32_rounded(v).0);
+        assert_eq!(F16(f16_fma(x.map(|v| [v; 16]))[7]).to_f32(), -160.125);
+        let x = [384.0f32, -3_964_928.0, 1.665_334_5e-16].map(|v| BF16::from_f32_rounded(v).0);
+        assert_eq!(BF16(bf16_fma(x.map(|v| [v; 16]))[7]).to_f32(), -1_518_338_048.0);
+    }
+
+    #[test]
+    fn fma_zero_infinity_nan_and_range_ends_follow_ieee_754() {
+        let f = |a: f32, b: f32, c: f32| {
+            let h = f16_fma([a, b, c].map(|v| [F16::from_f32_rounded(v).0; 16]));
+            let b = bf16_fma([a, b, c].map(|v| [BF16::from_f32_rounded(v).0; 16]));
+            let (h, b) = (F16(h[0]).to_f32(), BF16(b[0]).to_f32());
+            assert!(h.to_bits() == b.to_bits() || h.is_nan() && b.is_nan(), "{h} {b}");
+            h
+        };
+        let inf = f32::INFINITY;
+        assert_eq!(f(2.0, 3.0, -6.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(f(-0.0, 1.0, -0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(f(-0.0, 1.0, 0.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(f(inf, 1.0, 1.0), inf);
+        assert_eq!(f(1.0, 1.0, -inf), -inf);
+        for (a, b, c) in [(inf, 1.0, -inf), (inf, 0.0, 1.0), (f32::NAN, 1.0, 1.0), (1.0, 1.0, f32::NAN)] {
+            assert!(f(a, b, c).is_nan(), "{a} * {b} + {c}");
+        }
+        // Largest value times 2 overflows; smallest times 0.5 is a tie to 0, and
+        // anything added to that tie goes up.
+        let (one, two, half) = (F16(0x3C00).0, F16(0x4000).0, F16(0x3800).0);
+        assert_eq!(f16_fma([[0x7BFF; 16], [two; 16], [0; 16]])[0], 0x7C00);
+        assert_eq!(f16_fma([[1; 16], [half; 16], [0; 16]])[0], 0);
+        assert_eq!(f16_fma([[1; 16], [half; 16], [1; 16]])[0], 2);
+        assert_eq!(f16_fma([[1; 16], [one; 16], [0x8001; 16]])[0], 0);
+        let (two, half) = (0x4000, 0x3F00);
+        assert_eq!(bf16_fma([[0x7F7F; 16], [two; 16], [0; 16]])[0], 0x7F80);
+        assert_eq!(bf16_fma([[0x7F7F; 16], [two; 16], [0xFF7F; 16]])[0], 0x7F7F);
+        assert_eq!(bf16_fma([[1; 16], [half; 16], [0; 16]])[0], 0);
+        assert_eq!(bf16_fma([[3; 16], [half; 16], [0; 16]])[0], 2);
     }
 }
