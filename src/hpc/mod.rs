@@ -49,6 +49,8 @@ pub mod quantized;
 pub mod codec8;
 /// Canonical DR512 numerical codec, with compile-time rounding and calibration.
 pub mod codec9;
+/// Compile-time-configured 9-bit P3109-style floating-point family (experimental).
+pub mod fpu9;
 /// Arithmetic over the Codec9 representation (experimental).
 pub mod abakus;
 pub mod lapack;
@@ -396,6 +398,7 @@ mod e2e_tests {
         let mut p = super::plane::Plane::new();
         p.encounter("hello");
         p.encounter("hello");
+
         let root = p.merkle();
         assert_eq!(p.verify(&root), Seal::Wisdom);
 
