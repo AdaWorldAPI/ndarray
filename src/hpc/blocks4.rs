@@ -26,6 +26,12 @@ const CACHED: usize = 16 * 1024;
 
 /// A buffer of another size than the shape asks for, or a block size that is
 /// not a power of two from 16.
+///
+/// ```
+/// use ndarray::simd::Blocks4;
+/// let e = Blocks4::padded(1, 16, 16, &[0; 7], &[1.0], None).unwrap_err();
+/// assert_eq!((e.what, e.expected, e.got), ("4-bit codes", 8, 7));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Blocks4Error {
     /// The buffer or parameter.
@@ -79,15 +85,33 @@ fn exact(what: &'static str, got: usize, expected: usize) -> Result<(), Blocks4E
     }
 }
 
+/// Blocks in a row, if the size of a block is one there is.
+fn blocks(cols: usize, block: usize) -> Result<usize, Blocks4Error> {
+    if block < 16 || !block.is_power_of_two() {
+        let expected = block.max(16).checked_next_power_of_two();
+        exact("block size", block, expected.unwrap_or(16))?;
+    }
+    Ok(cols.div_ceil(block))
+}
+
 impl<'a> Blocks4<'a> {
     /// Every row starts on a byte, its last block is filled up to `block`
     /// codes, and so are the zero points of a row up to a byte. An absent zero
     /// point is 8. This is the layout the products take.
+    ///
+    /// ```
+    /// use ndarray::simd::Blocks4;
+    /// // Two columns fill a block of 16 codes; the zero point is 1.
+    /// let w = Blocks4::padded(1, 2, 16, &[0x53, 0, 0, 0, 0, 0, 0, 0], &[0.5], Some(&[1])).unwrap();
+    /// let mut row = [0.0; 2];
+    /// w.unpack_row(0, &mut row);
+    /// assert_eq!(row, [1.0, 2.0]);
+    /// ```
     pub fn padded(
         rows: usize, cols: usize, block: usize, codes: &'a [u8], scales: &'a [f32], zeros: Option<&'a [u8]>,
     ) -> Result<Self, Blocks4Error> {
-        let blocks = cols.div_ceil(block.max(1));
-        let (row_codes, row_zeros) = (blocks * block, blocks.next_multiple_of(2));
+        let blocks = blocks(cols, block)?;
+        let (row_codes, row_zeros) = (blocks.saturating_mul(block), blocks.next_multiple_of(2));
         let w = Self {
             rows,
             cols,
@@ -99,15 +123,24 @@ impl<'a> Blocks4<'a> {
             zeros,
             zero: 8,
         };
-        w.checked(rows * row_codes / 2, rows * row_zeros / 2)
+        w.checked(rows.saturating_mul(row_codes) / 2, rows.saturating_mul(row_zeros) / 2)
     }
 
     /// Codes and zero points follow each other without padding, so a row may
     /// start within a byte. An absent zero point is 0.
+    ///
+    /// ```
+    /// use ndarray::simd::Blocks4;
+    /// // Rows of three codes: 1, 2, 3 and 4, 5, 6.
+    /// let w = Blocks4::packed(2, 3, 16, &[0x21, 0x43, 0x65], &[1.0, 2.0], None).unwrap();
+    /// let mut row = [0.0; 3];
+    /// w.unpack_row(1, &mut row);
+    /// assert_eq!(row, [8.0, 10.0, 12.0]);
+    /// ```
     pub fn packed(
         rows: usize, cols: usize, block: usize, codes: &'a [u8], scales: &'a [f32], zeros: Option<&'a [u8]>,
     ) -> Result<Self, Blocks4Error> {
-        let blocks = cols.div_ceil(block.max(1));
+        let blocks = blocks(cols, block)?;
         let w = Self {
             rows,
             cols,
@@ -119,15 +152,14 @@ impl<'a> Blocks4<'a> {
             zeros,
             zero: 0,
         };
-        w.checked((rows * cols).div_ceil(2), (rows * blocks).div_ceil(2))
+        w.checked(rows.saturating_mul(cols).div_ceil(2), rows.saturating_mul(blocks).div_ceil(2))
     }
 
+    /// A size that does not fit a `usize` is saturated, and no slice is that
+    /// long.
     fn checked(self, codes: usize, zeros: usize) -> Result<Self, Blocks4Error> {
-        if self.block < 16 || !self.block.is_power_of_two() {
-            return exact("block size", self.block, self.block.max(16).next_power_of_two()).map(|()| self);
-        }
         exact("4-bit codes", self.codes.len(), codes)?;
-        exact("scales", self.scales.len(), self.rows * self.cols.div_ceil(self.block))?;
+        exact("scales", self.scales.len(), self.rows.saturating_mul(self.cols.div_ceil(self.block)))?;
         if let Some(z) = self.zeros {
             exact("4-bit zero points", z.len(), zeros)?;
         }
@@ -135,6 +167,12 @@ impl<'a> Blocks4<'a> {
     }
 
     /// Rows and columns.
+    ///
+    /// ```
+    /// use ndarray::simd::Blocks4;
+    /// let w = Blocks4::packed(2, 3, 16, &[0; 3], &[1.0; 2], None).unwrap();
+    /// assert_eq!(w.dim(), (2, 3));
+    /// ```
     pub fn dim(&self) -> (usize, usize) {
         (self.rows, self.cols)
     }
@@ -144,7 +182,8 @@ impl<'a> Blocks4<'a> {
             .map_or(self.zero, |z| nibble(z, row * self.row_zeros + block))
     }
 
-    /// Row `row` as f32, each weight rounded once.
+    /// Row `row` as f32, each weight rounded once. Examples are at
+    /// [`Blocks4::padded`] and [`Blocks4::packed`].
     ///
     /// # Panics
     ///
@@ -226,7 +265,9 @@ impl Operand for Rounded {
         let block = block.min(CHUNK);
         for (b, part) in row.chunks(block).enumerate() {
             let most = part.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-            let step = most / 127.0;
+            // `max` drops a NaN, and a code cannot hold one; the scale can.
+            let nan = part.iter().any(|v| v.is_nan());
+            let step = if nan { f32::NAN } else { most / 127.0 };
             if step > 0.0 {
                 for (q, v) in q[b * block..].iter_mut().zip(part) {
                     *q = (v / step).round() as i8;
@@ -381,6 +422,9 @@ fn product<O: Operand>(a: ArrayView2<'_, f32>, w: &Blocks4<'_>, mut out: ArrayVi
 /// The factors `code - zero_point` are exact; each step rounds once. No memory
 /// is taken but for `a` in another order.
 ///
+/// The scale is applied to the sum of eight products, so `a` near the largest
+/// f32 overflows even where a tiny scale would have brought the result back.
+///
 /// # Panics
 ///
 /// Panics if the shapes do not fit or `w` is not laid out as by
@@ -404,7 +448,9 @@ pub fn matmul_blocks4_f32(a: ArrayView2<'_, f32>, w: &Blocks4<'_>, out: ArrayVie
 /// and with one scale per block (per 128 columns in longer blocks), so that the
 /// sums within a block are whole
 /// numbers ([`I32x16::dot4_u8_i8_add`]). Faster where that is one instruction,
-/// and off by up to `0.5 / 127` of a block's largest `|a|` per factor.
+/// and off by up to `0.5 / 127` of a block's largest `|a|` per factor. (Not in
+/// blocks whose largest `|a|` is under about `1e-36`: there the scale itself
+/// is subnormal.) A NaN in a block makes the rows that meet it NaN.
 ///
 /// # Panics
 ///
@@ -573,6 +619,28 @@ mod tests {
         let mut y = Array2::zeros((1, 2));
         matmul_blocks4_f32(a.view(), &b, y.view_mut());
         assert_eq!(y.mapv(f64::from), reference(&a, &b));
+    }
+
+    #[test]
+    fn nan_stays_nan() {
+        let w = Blocks4::padded(1, 32, 16, &[0x99; 16], &[1.0; 2], None).unwrap();
+        let mut y = Array2::zeros((2, 1));
+        let mut a = Array2::from_elem((2, 32), 127.0);
+        a[[1, 20]] = f32::NAN;
+        for product in [matmul_blocks4_f32, matmul_blocks4_i8] {
+            product(a.view(), &w, y.view_mut());
+            assert_eq!(y[[0, 0]], 32.0 * 127.0);
+            assert!(y[[1, 0]].is_nan());
+        }
+    }
+
+    #[test]
+    fn a_shape_past_usize_is_refused() {
+        for rows in [1 << (usize::BITS - 1), usize::MAX] {
+            assert!(Blocks4::padded(rows, 32, 16, &[], &[], None).is_err());
+            assert!(Blocks4::packed(rows, 32, 16, &[], &[], None).is_err());
+        }
+        assert!(Blocks4::padded(1, usize::MAX, 16, &[], &[], None).is_err());
     }
 
     #[test]
