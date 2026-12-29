@@ -43,6 +43,10 @@ bench = false
 test = true
 
 [[example]]
+name = "bowed_violin"
+required-features = ["std"]
+
+[[example]]
 name = "ocr_benchmark"
 required-features = ["std"]
 
