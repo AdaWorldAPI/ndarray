@@ -70,7 +70,7 @@ pub enum Refused {
     Terms(&'static str),
     /// Points and intervals were mixed; they are scored differently.
     Mixed,
-    /// Two groups agree in every number, so one is a copy of the other.
+    /// Two groups hold the same observations, so one is a copy of the other.
     Copied(u32, u32),
 }
 
@@ -172,6 +172,7 @@ impl Committed {
             own: self.own.map_or(rival, |o| o.loss(truth)),
             rival,
             answered: self.own.is_some(),
+            print: [truth.to_bits(), print(self.own), print(Some(self.rival))],
         })
     }
 }
@@ -183,6 +184,18 @@ pub struct Outcome {
     own: f64,
     rival: f64,
     answered: bool,
+    // what was asked, said and seen, to tell a repeated run from an equal score
+    print: [u64; 3],
+}
+
+/// A prediction as one word, equal only for equal predictions (up to hashing).
+fn print(p: Option<Prediction>) -> u64 {
+    let mix = |x: u64| SplitMix64(x).next();
+    match p {
+        None => 1,
+        Some(Prediction::Point(x)) => mix(x.to_bits()),
+        Some(Prediction::Range { low, high }) => mix(mix(low.to_bits()) ^ high.to_bits()),
+    }
 }
 
 /// What is asked of a learner before it is adopted.
@@ -264,7 +277,7 @@ impl Ledger {
         for r in &self.rows {
             groups.entry(r.group).or_default().extend([r.own, r.rival]);
         }
-        refuse_copies(&groups)?;
+        refuse_copies(&self.rows)?;
         let mean = |v: &[f64], from: usize| {
             let part = v.iter().skip(from).step_by(2);
             part.sum::<f64>() / (v.len() / 2) as f64
@@ -317,19 +330,21 @@ impl Verdict {
     }
 }
 
-fn refuse_copies(groups: &BTreeMap<u32, Vec<f64>>) -> Result<(), Refused> {
-    let mut seen: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
-    for (&g, v) in groups {
-        if let Some(&first) = seen.get(&bits(v)) {
+/// Two groups with the same observations are one run listed twice, in whatever order
+/// they were recorded. Equal scores of different observations are no copies.
+fn refuse_copies(rows: &[Outcome]) -> Result<(), Refused> {
+    let mut groups: BTreeMap<u32, Vec<[u64; 3]>> = BTreeMap::new();
+    for r in rows {
+        groups.entry(r.group).or_default().push(r.print);
+    }
+    let mut seen: BTreeMap<Vec<[u64; 3]>, u32> = BTreeMap::new();
+    for (g, mut prints) in groups {
+        prints.sort_unstable();
+        if let Some(first) = seen.insert(prints, g) {
             return Err(Refused::Copied(first, g));
         }
-        seen.insert(bits(v), g);
     }
     Ok(())
-}
-
-fn bits(v: &[f64]) -> Vec<u64> {
-    v.iter().map(|x| x.to_bits()).collect()
 }
 
 /// Standard deviation between the values divided by the size of their mean.
@@ -520,6 +535,27 @@ mod tests {
     fn a_copied_run_is_refused() {
         let l = ledger(12, |_| 1.0, |_, t| Some(t));
         assert_eq!(l.verdict(&Terms::default()), Err(Refused::Copied(0, 1)));
+    }
+
+    #[test]
+    fn a_shuffled_copy_is_still_a_copy_and_an_equal_score_is_not() {
+        let mut shuffled = Ledger::new();
+        let steps = [(0.0, 1.0), (0.0, 2.0), (0.0, 3.0)];
+        for (g, order) in [[0, 1, 2], [2, 0, 1]].into_iter().enumerate() {
+            for k in order {
+                let (own, rival) = steps[k];
+                let c = commit(g as u32, Some(Prediction::Point(own)), Prediction::Point(rival));
+                shuffled.record(c.unwrap().observe(0.0).unwrap());
+            }
+        }
+        assert_eq!(shuffled.verdict(&Terms::default()), Err(Refused::Copied(0, 1)));
+        // the same losses, but another question and another answer
+        let mut equal = Ledger::new();
+        for (g, at) in [(0, 0.0), (1, 10.0)] {
+            let c = commit(g, Some(Prediction::Point(at)), Prediction::Point(at + 1.0));
+            equal.record(c.unwrap().observe(at).unwrap());
+        }
+        assert!(equal.verdict(&Terms::default()).is_ok());
     }
 
     #[test]
