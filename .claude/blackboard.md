@@ -1,3 +1,12 @@
+## 2026-12-29 — FEAT: `Blocks4`, products with 4-bit weights read in place
+
+Branch `claude/awesome-planck-vmbcp5`. For ONNX `MatMulNBits` (lance-graph-onnx re-exports it).
+- `matmul_blocks4_f32` keeps `a` in f32; `matmul_blocks4_i8` rounds it to 8 bits per block and sums with `dot4_u8_i8_add`. The matrix is never unpacked: a 64-byte load is 16 lanes of eight codes, read by shift and mask, no shuffle.
+- ns per weight, AVX-512 VNNI, one core, best of 9 (`examples/blocks4_bench`), f32 / i8 / unpacking for `gemm_f32_wide`: one row of `a` 0.09 / 0.06 / 1.98, 16 rows 0.035 / 0.029 / 0.153, 64 rows 0.036 / 0.029 / 0.057.
+- Parity `0x1700`: one digest over both products, every block size, partial lanes, blocks and tiles; the same on AVX-512, AVX2, AVX, v2, NEON, wasm and wasm scalar. Nightly not run here.
+- Lanes are f32, so a sum rounds per step; `gemm_f32_wide` sums in f64. A 28-layer decoder differs from ONNX Runtime by at most 7e-5 on logits up to 22.
+- OPEN: one thread.
+
 ## 2026-12-27 — RESEARCH: exact folds at the width they need (DYNAMIC-CARRY-01, -02)
 
 Branch `ccr-a86d1f2f-015t11`, probe only: `examples/dynamic_width/`, `.claude/knowledge/dynamic-width-probe.md`.
