@@ -31,6 +31,9 @@ pub mod rolling_floor;
 pub mod phase;
 /// Reliability & validity statistics: Pearson r, Spearman ρ, Cronbach α, ICC.
 pub mod reliability;
+/// Learning that has to prove itself: committed predictions, a sign-flip test over
+/// independent groups, and the verdict as a NARS truth value.
+pub mod evidence;
 /// Entropy ladder: Staunen↔Wisdom coordinate over NARS truth + Pearl-2³ SPO.
 pub mod entropy_ladder;
 /// Signature kernel via the Goursat PDE, generalized-dimension, SIMD wavefront.

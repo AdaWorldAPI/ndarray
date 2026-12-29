@@ -4808,6 +4808,13 @@ aligned while every SIMD backend uses unaligned loads (0 aligned load/store
 intrinsics in src/). An aligned-allocator `OwnedRepr` is the candidate; it
 needs a split-load benchmark first, never a claim.
 
+## 2026-12-29 — `hpc::evidence`: a learner has to beat its rival before it is adopted (branch claude/evidence)
+
+- `src/hpc/evidence.rs`. `commit → observe → Ledger → Verdict → NarsTruth`; the order is enforced by the types. Exact sign-flip test up to 20 groups, drawn patterns above, Holm, points and ranges, abstention.
+- Copied groups are refused. Groups whose rival loss spreads less than 5 % count as one observation and never lead to adoption; the 5 % is a working choice.
+- Same p-values as the EXO-667 scorer on the violin laboratory's export (0.759765625 and 0.00048828125).
+- Knows no model format. `lance-graph-onnx` sits above ndarray, so an ONNX learner hands in its numbers from there.
+
 ## 2026-12-26 — `simd::Einsum`: f32 Einstein summation, rounded once (branch ccr-a86d1f2f-015t11)
 
 - `src/hpc/einsum_f32.rs`. Operands become strided views over one list of axes (diagonal = added strides); a contraction runs on the `gemm_f32_wide` kernel. A copy is made only where a group's axes are not evenly spaced. With three or more operands the intermediates are f64.
