@@ -4,7 +4,7 @@
 //! elastic hair, and a bank of body resonances coupled both ways at the bridge.
 //! Output is stereo at 48 kHz.
 
-use super::preset_modes::{ModeRow, GOLDEN_MODES};
+use super::preset_modes::{ModeRow, EARTHY_MODES, GOLDEN_MODES};
 use super::rng::Rng;
 use crate::simd::F64x8;
 
@@ -112,6 +112,9 @@ pub struct ViolinPreset {
     pub rotation_depth: f64,
     /// Final gain.
     pub gain: f64,
+    /// A breath of room behind the violin: 1 is a soft tail 20 dB below it that
+    /// sets in after 25 ms, without wall echoes; 0 is dry.
+    pub room: f64,
 }
 
 impl ViolinPreset {
@@ -128,6 +131,60 @@ impl ViolinPreset {
             rotation: Rotation::Golden,
             rotation_depth: 0.28,
             gain: 9.0,
+            room: 1.0,
+        }
+    }
+
+    /// The earthier wood of an earlier plateau: a stronger, slower ground between
+    /// 270 and 540 Hz. F-holes, open strings, rosin, golden rotation and room are the
+    /// same as in [`golden`](Self::golden).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Rotation, ViolinPreset};
+    ///
+    /// let earthy = ViolinPreset::earthy();
+    /// assert_eq!(earthy.rotation, Rotation::Golden);
+    /// assert_ne!(earthy.modes, ViolinPreset::golden().modes);
+    /// ```
+    pub fn earthy() -> Self {
+        ViolinPreset {
+            modes: EARTHY_MODES.to_vec(),
+            ..Self::golden()
+        }
+    }
+
+    /// The golden violin on earthy ground: below 620 Hz the string feels half of the
+    /// golden and half of the earthy body, above it only the golden one.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::ViolinPreset;
+    ///
+    /// let both = ViolinPreset::golden_earth();
+    /// assert!(both.modes.len() > ViolinPreset::golden().modes.len());
+    /// ```
+    pub fn golden_earth() -> Self {
+        const GROUND: f64 = 620.0;
+        let half = |y: f64, f: f64| if f < GROUND { 0.5 * y } else { y };
+        let mut modes: Vec<ModeRow> = GOLDEN_MODES
+            .iter()
+            .map(|&[f, q, y, r]| [f, q, half(y, f), r])
+            // the two bodies were written down with opposite signs; turned round, their
+            // low notes add up instead of cancelling
+            .chain(
+                EARTHY_MODES
+                    .iter()
+                    .filter(|m| m[0] < GROUND)
+                    .map(|&[f, q, y, r]| [f, q, half(y, f), -r]),
+            )
+            .collect();
+        modes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        ViolinPreset {
+            modes,
+            ..Self::golden()
         }
     }
 
@@ -215,14 +272,14 @@ impl Lanes {
 
 /// Second-order filter section, transposed direct form II.
 #[derive(Clone, Copy, Default)]
-struct Biquad {
+pub(super) struct Biquad {
     b: [f64; 3],
     a: [f64; 2],
     s: [f64; 2],
 }
 
 impl Biquad {
-    fn band(f: f64, q: f64, gain: f64) -> Self {
+    pub(super) fn band(f: f64, q: f64, gain: f64) -> Self {
         let w = 2.0 * core::f64::consts::PI * f / SAMPLE_RATE as f64;
         let al = w.sin() / (2.0 * q);
         let n = 1.0 + al;
@@ -246,7 +303,7 @@ impl Biquad {
     }
 
     #[inline]
-    fn run(&mut self, x: f64) -> f64 {
+    pub(super) fn run(&mut self, x: f64) -> f64 {
         let y = self.b[0] * x + self.s[0];
         self.s[0] = self.b[1] * x - self.a[0] * y + self.s[1];
         self.s[1] = self.b[2] * x - self.a[1] * y;
@@ -334,6 +391,69 @@ impl EarPath {
     }
 }
 
+/// The room behind the violin: thinly scattered single reflections that fade and
+/// darken. There is no loop in it, so no pitch of its own can ring.
+#[derive(Clone)]
+struct Room {
+    line: Vec<f32>,
+    at: usize,
+    // delay in samples and strength, for each ear and each of four stretches of time
+    taps: [[Vec<(usize, f32)>; 4]; 2],
+    dark: [[f32; 4]; 2],
+}
+
+impl Room {
+    const LINE: usize = 1 << 15;
+    /// Ends of the four stretches in seconds, and how fast each follows the sound.
+    const SPANS: [(f32, f32); 4] = [(0.10, 0.45), (0.20, 0.34), (0.36, 0.25), (0.60, 0.18)];
+
+    fn new(amount: f64) -> Self {
+        let mut rng = Rng::new(0x0005_EED0_F400);
+        let mut one_ear = || {
+            let mut taps: [Vec<(usize, f32)>; 4] = Default::default();
+            let mut power = 0.0f32;
+            let mut t = 0.025f32;
+            for (span, &(end, _)) in Self::SPANS.iter().enumerate() {
+                while t < end {
+                    let swell = ((t - 0.025) / 0.03).min(1.0);
+                    let g = swell * (-6.91 * t / 0.48).exp() * rng.normal().signum() as f32;
+                    taps[span].push(((t * SAMPLE_RATE as f32) as usize, g));
+                    power += g * g;
+                    // about a thousand reflections a second, never evenly spaced
+                    t += 0.001 * (1.0 + 0.45 * rng.normal() as f32).clamp(0.1, 1.9);
+                }
+            }
+            let scale = 0.1 * amount as f32 / power.sqrt();
+            taps.iter_mut().flatten().for_each(|x| x.1 *= scale);
+            taps
+        };
+        Room {
+            line: vec![0.0; Self::LINE],
+            at: 0,
+            taps: [one_ear(), one_ear()],
+            dark: [[0.0; 4]; 2],
+        }
+    }
+
+    #[inline]
+    fn run(&mut self, x: f32) -> [f32; 2] {
+        self.at = (self.at + 1) & (Self::LINE - 1);
+        self.line[self.at] = x;
+        let mut out = [0.0; 2];
+        for (ear, o) in out.iter_mut().enumerate() {
+            for (span, &(_, open)) in Self::SPANS.iter().enumerate() {
+                let sum: f32 = self.taps[ear][span]
+                    .iter()
+                    .map(|&(d, g)| g * self.line[self.at.wrapping_sub(d) & (Self::LINE - 1)])
+                    .sum();
+                self.dark[ear][span] += open * (sum - self.dark[ear][span]);
+                *o += self.dark[ear][span];
+            }
+        }
+        out
+    }
+}
+
 /// A violin that turns bow frames into sound, one millisecond at a time.
 ///
 /// # Example
@@ -371,6 +491,7 @@ pub struct Violin {
     started: bool,
     rng: Rng,
     ears: [EarPath; 2],
+    room: Option<Room>,
     slips: u64,
 }
 
@@ -451,6 +572,7 @@ impl Violin {
             started: false,
             rng: Rng::new(seed),
             ears: [EarPath::new(), EarPath::new()],
+            room: (preset.room > 0.0).then(|| Room::new(preset.room)),
             slips: 0,
         }
     }
@@ -612,6 +734,11 @@ impl Violin {
                 for (ear, path) in self.ears.iter_mut().enumerate() {
                     let y = path.run(acc[ear] / OVERSAMPLE as f64, p.f_holes, p.open_strings, ear == 1);
                     out[i][ear] = (p.gain * y) as f32;
+                }
+                if let Some(room) = &mut self.room {
+                    let late = room.run(0.5 * (out[i][0] + out[i][1]));
+                    out[i][0] += late[0];
+                    out[i][1] += late[1];
                 }
                 acc = [0.0; 2];
             }

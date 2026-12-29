@@ -1,7 +1,7 @@
 //! The player: a hand with habits, an ear, and a memory of what it just heard.
 
 use super::ear::{pitch_cents, Ear, HeardNote, Qualia};
-use super::engine::{BowFrame, Violin, ViolinPreset, FRAME, SAMPLE_RATE};
+use super::engine::{Biquad, BowFrame, Violin, ViolinPreset, FRAME, SAMPLE_RATE};
 use super::motion::{Drift, Goal, Limb};
 use super::phrase::{Articulation, Note, Phrase};
 use super::rng::Rng;
@@ -68,6 +68,29 @@ impl NoteMemory {
             weight: 0.80,
             bite: 0.0,
             ..Self::default()
+        }
+    }
+
+    /// The hand between the light one, which whistles without body, and the heavy one,
+    /// which scrapes. `lean` 0 is the light hand, 1 the full one; about 0.4 comes
+    /// closest to the recording that was liked best.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::NoteMemory;
+    ///
+    /// let hand = NoteMemory::between(0.4);
+    /// assert!(hand.weight > NoteMemory::default().weight);
+    /// assert!(hand.weight < NoteMemory::full_tone().weight);
+    /// ```
+    pub fn between(lean: f32) -> Self {
+        let (light, full) = (Self::default(), Self::full_tone());
+        let t = lean.clamp(0.0, 1.0);
+        NoteMemory {
+            weight: light.weight + (full.weight - light.weight) * t,
+            bite: light.bite + (full.bite - light.bite) * t,
+            ..light
         }
     }
 }
@@ -475,6 +498,41 @@ impl Player {
     pub fn play(&mut self, phrase: &Phrase) -> Performance {
         self.take += 1;
         self.perform(phrase, self.take)
+    }
+
+    /// Play the phrase `takes` times, listen to each and keep the best one.
+    ///
+    /// How the hair happens to catch changes the voice of the wood between 1 and
+    /// 2 kHz by several dB from take to take, even with the same movement. Kept is
+    /// the take with most of that voice and the steadiest tone, each measured
+    /// against the spread of the takes. Returns the take and its place in the row.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// let (take, chosen) = player.record(&phrase, 3);
+    /// assert!(chosen < 3);
+    /// assert_eq!(take.starts.len(), 1);
+    /// ```
+    pub fn record(&mut self, phrase: &Phrase, takes: usize) -> (Performance, usize) {
+        let mut row: Vec<Performance> = (0..takes.max(1)).map(|_| self.play(phrase)).collect();
+        let voice: Vec<f64> = row.iter().map(voice_of_the_wood).collect();
+        let steady: Vec<f64> = row
+            .iter()
+            .map(|t| {
+                let heard = self.listen(phrase, t);
+                heard.iter().map(|h| h.regular as f64).sum::<f64>() / heard.len().max(1) as f64
+            })
+            .collect();
+        let (voice, steady) = (standing(&voice), standing(&steady));
+        let best = (0..row.len())
+            .max_by(|&a, &b| (voice[a] + steady[a]).total_cmp(&(voice[b] + steady[b])))
+            .unwrap_or(0);
+        (row.swap_remove(best), best)
     }
 
     fn perform(&self, phrase: &Phrase, take: u64) -> Performance {
@@ -1084,4 +1142,28 @@ mod tests {
         let b = Bearing::from_array([3.0, -0.5, 0.0, -9.0]);
         assert_eq!(b.to_array(), [1.0, -0.5, 0.0, -1.0]);
     }
+}
+
+/// Share of the sound between about 1 and 2 kHz, in dB.
+fn voice_of_the_wood(take: &Performance) -> f64 {
+    let mut band = Biquad::band(1400.0, 1.4, 1.0);
+    let (mut part, mut all) = (0.0f64, 1e-12f64);
+    for x in take.mono() {
+        let x = x as f64;
+        let y = band.run(x);
+        part += y * y;
+        all += x * x;
+    }
+    10.0 * (part / all + 1e-12).log10()
+}
+
+/// Each value as distance from the mean in units of the spread.
+fn standing(values: &[f64]) -> Vec<f64> {
+    let n = values.len().max(1) as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let spread = (values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
+    values
+        .iter()
+        .map(|v| (v - mean) / spread.max(1e-9))
+        .collect()
 }

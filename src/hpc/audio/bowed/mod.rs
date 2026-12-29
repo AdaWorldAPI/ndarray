@@ -40,4 +40,4 @@ pub use engine::{BowFrame, Rotation, Violin, ViolinPreset, FRAME, SAMPLE_RATE};
 pub use learn::transcribe;
 pub use phrase::{Articulation, Dynamic, Note, Pattern, Phrase};
 pub use player::{ArmCurve, Bearing, Feeling, Grip, NoteMemory, Performance, Player, Reflection};
-pub use preset_modes::{ModeRow, GOLDEN_MODES};
+pub use preset_modes::{ModeRow, EARTHY_MODES, GOLDEN_MODES};

@@ -24,6 +24,7 @@ fn bare() -> ViolinPreset {
         open_strings: 0.0,
         rotation: Rotation::Still,
         gain: 1.0,
+        room: 0.0,
         ..ViolinPreset::golden()
     }
 }
@@ -395,4 +396,41 @@ fn a_new_finger_does_not_slide() {
             assert!(cents.abs() < 50.0, "seed {seed}, {}: {cents}", note.midi);
         }
     }
+}
+
+#[test]
+fn the_room_is_quiet_late_and_has_no_echo_of_its_own() {
+    let play = |room: f64| {
+        let mut violin = Violin::new(&ViolinPreset { room, ..bare() }, 1);
+        let mut out = Vec::new();
+        let mut block = [[0.0f32; 2]; FRAME];
+        for ms in 0..500 {
+            violin.render(stroke(ms as f32 * 1e-3), &mut block);
+            out.extend(block.iter().map(|s| s[0]));
+        }
+        out
+    };
+    let (dry, wet) = (play(0.0), play(1.0));
+    // nothing comes back before 25 ms
+    assert_eq!(dry[..1200], wet[..1200]);
+    let power = |x: &mut dyn Iterator<Item = f32>| x.map(|v| v * v).sum::<f32>();
+    let late = power(&mut dry.iter().zip(&wet).skip(12_000).map(|(a, b)| b - a));
+    let all = power(&mut dry.iter().skip(12_000).copied());
+    let level = 10.0 * (late / all).log10();
+    assert!((-32.0..-14.0).contains(&level), "{level} dB");
+}
+
+#[test]
+fn golden_and_earthy_ground_add_up() {
+    let low = |preset: ViolinPreset| {
+        let sum: f64 = preset
+            .modes
+            .iter()
+            .filter(|m| m[0] < 420.0)
+            .map(|m| m[2] * m[3])
+            .sum();
+        sum.abs()
+    };
+    let (golden, both) = (low(ViolinPreset::golden()), low(ViolinPreset::golden_earth()));
+    assert!(both > 0.6 * golden, "{both} against {golden}");
 }
