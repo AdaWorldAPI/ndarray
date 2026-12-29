@@ -63,6 +63,14 @@ pub struct NoteMemory {
 impl NoteMemory {
     /// A heavy arm: about 2 N at a medium bow, enough for the string to slip once
     /// per period on most notes. Darker and denser than the default hand.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::NoteMemory;
+    ///
+    /// assert!(NoteMemory::full_tone().weight > NoteMemory::default().weight);
+    /// ```
     pub fn full_tone() -> Self {
         NoteMemory {
             weight: 0.80,
@@ -98,6 +106,14 @@ impl NoteMemory {
 impl NoteMemory {
     /// A self-assured arm: more bow, weight to match, quick turns, strokes that
     /// open. The combination was searched for the attack that speaks at once.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::NoteMemory;
+    ///
+    /// assert!(NoteMemory::confident().verve > NoteMemory::default().verve);
+    /// ```
     pub fn confident() -> Self {
         NoteMemory {
             pull: 0.48,
@@ -178,6 +194,16 @@ impl ArmCurve {
     }
 
     /// Change of pull and weight at a pitch.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::ArmCurve;
+    ///
+    /// let arm = ArmCurve { points: vec![[60.0, 0.0, 0.0], [70.0, 0.2, -0.4]] };
+    /// let (pull, weight) = arm.at(65.0);
+    /// assert!((pull - 0.1).abs() < 1e-6 && (weight + 0.2).abs() < 1e-6);
+    /// ```
     pub fn at(&self, midi: f32) -> (f32, f32) {
         let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else {
             return (0.0, 0.0);
@@ -236,12 +262,33 @@ pub struct Performance {
 
 impl Performance {
     /// Both ears together.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// let take = player.play(&phrase);
+    /// assert_eq!(take.mono().len(), take.audio.len());
+    /// ```
     pub fn mono(&self) -> Vec<f32> {
         self.audio.iter().map(|s| 0.5 * (s[0] + s[1])).collect()
     }
 
     /// A 16-bit stereo WAV file. A take that is too loud for it is turned down as a
     /// whole, never clipped.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// assert!(player.play(&phrase).to_wav().starts_with(b"RIFF"));
+    /// ```
     pub fn to_wav(&self) -> Vec<u8> {
         let data = (self.audio.len() * 4) as u32;
         let peak = self
@@ -329,8 +376,11 @@ pub struct Player {
     pub arm: ArmCurve,
     /// How it finds the right pressure.
     pub grip: Grip,
-    /// What is known about each note of the current phrase.
+    /// What is known about each note of the phrase practised last. It is used for
+    /// that phrase only, whatever its dynamics; any other is played with `hand`.
+    /// A memory set from outside applies to whatever is played next.
     pub memory: Vec<NoteMemory>,
+    learned: Option<u64>,
     seed: u64,
     take: u64,
     steady: bool,
@@ -354,6 +404,15 @@ fn goal(at: f64, value: f64, rise: f64) -> Goal {
 
 impl Player {
     /// A player with the habits belonging to `seed`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{NoteMemory, Player, ViolinPreset};
+    ///
+    /// let player = Player::new(ViolinPreset::golden(), 7);
+    /// assert_eq!(player.hand, NoteMemory::default());
+    /// ```
     pub fn new(preset: ViolinPreset, seed: u64) -> Self {
         Player {
             preset,
@@ -363,6 +422,7 @@ impl Player {
             arm: ArmCurve::default(),
             grip: Grip::Weight,
             memory: Vec::new(),
+            learned: None,
             seed,
             take: 0,
             steady: false,
@@ -372,6 +432,15 @@ impl Player {
 
     /// A self-assured player: [`NoteMemory::confident`] with an arm that knows the
     /// length of the string.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Grip, Player, ViolinPreset};
+    ///
+    /// let player = Player::confident(ViolinPreset::golden(), 7);
+    /// assert!(matches!(player.grip, Grip::Yield { .. }));
+    /// ```
     pub fn confident(preset: ViolinPreset, seed: u64) -> Self {
         Player {
             hand: NoteMemory {
@@ -490,11 +559,35 @@ impl Player {
         (13.0 * a, 0.14 * b)
     }
 
-    fn remembered(&self, i: usize) -> NoteMemory {
-        self.memory.get(i).copied().unwrap_or(self.hand)
+    /// The memory, if it belongs to this phrase.
+    fn known(&self, phrase: &Phrase) -> &[NoteMemory] {
+        match self.learned {
+            Some(id) if id != tune(phrase) => &[],
+            _ => &self.memory,
+        }
+    }
+
+    /// Turn to a phrase: what was learned for another one is put aside.
+    fn turn_to(&mut self, phrase: &Phrase) {
+        if self.known(phrase).is_empty() {
+            self.memory.clear();
+        }
+        self.memory.resize(phrase.notes.len(), self.hand);
+        self.learned = Some(tune(phrase));
     }
 
     /// Play the phrase once. Every call is a new take.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// // no two takes are alike
+    /// assert_ne!(player.play(&phrase).audio, player.play(&phrase).audio);
+    /// ```
     pub fn play(&mut self, phrase: &Phrase) -> Performance {
         self.take += 1;
         self.perform(phrase, self.take)
@@ -536,6 +629,7 @@ impl Player {
     }
 
     fn perform(&self, phrase: &Phrase, take: u64) -> Performance {
+        let known = self.known(phrase);
         let mut rng = Rng::new(self.seed.rotate_left(32) ^ take);
         let hush = if self.steady { 0.0 } else { 1.0 };
         let bear = self.bearing;
@@ -547,7 +641,7 @@ impl Player {
         let mut used = 0.0f64; // metres of bow spent in the current stroke
         let mut before: Option<&Note> = None;
         for (i, n) in phrase.notes.iter().enumerate() {
-            let m = self.remembered(i);
+            let m = known.get(i).copied().unwrap_or(self.hand);
             let (hc, hv) = self.habit(n.midi);
             let (jc, jv) = rng.normal_pair();
             let s = (LEAD + n.start) as f64 + hush * 0.005 * rng.normal();
@@ -879,16 +973,38 @@ impl Player {
     }
 
     /// Listen to a performance of the phrase.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// let take = player.play(&phrase);
+    /// assert_eq!(player.listen(&phrase, &take).len(), 1);
+    /// ```
     pub fn listen(&self, phrase: &Phrase, take: &Performance) -> Vec<HeardNote> {
         self.ear.phrase(&take.mono(), phrase, &take.starts)
     }
 
     /// Hear the phrase inwardly: this instrument and this technique without the
     /// habits and the shaking of the hand. Nothing is played or remembered.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let player = Player::new(ViolinPreset::golden(), 7);
+    /// // the same every time, because nothing trembles
+    /// assert_eq!(player.imagine(&phrase), player.imagine(&phrase));
+    /// ```
     pub fn imagine(&self, phrase: &Phrase) -> Vec<HeardNote> {
         let mut inner = self.clone();
         inner.steady = true;
-        for m in &mut inner.memory {
+        for m in inner.memory.iter_mut().chain([&mut inner.hand]) {
             m.cents = 0.0;
             m.speed = 0.0;
         }
@@ -898,13 +1014,33 @@ impl Player {
 
     /// Compare what was heard with what was imagined and remember the difference
     /// for the next take. Differences too small to hear are left alone.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// let imagined = player.imagine(&phrase);
+    /// let take = player.play(&phrase);
+    /// let heard = player.listen(&phrase, &take);
+    /// assert!(player.reflect(&phrase, &heard, &imagined).cents.is_finite());
+    /// assert_eq!(player.memory.len(), 1);
+    /// ```
     pub fn reflect(&mut self, phrase: &Phrase, heard: &[HeardNote], imagined: &[HeardNote]) -> Reflection {
-        self.memory.resize(phrase.notes.len(), self.hand);
-        let n = heard.len().min(imagined.len()).max(1) as f32;
-        let mean = |h: &[HeardNote]| h.iter().map(|x| x.loudness).sum::<f32>() / n;
-        let shift = mean(heard) - mean(imagined);
+        self.turn_to(phrase);
+        // a note without a pitch in either was not measured and teaches nothing
+        let pairs: Vec<_> = heard.iter().zip(imagined).collect();
+        let measured = |p: &(&HeardNote, &HeardNote)| p.0.pitched && p.1.pitched;
+        let n = pairs.iter().filter(|p| measured(p)).count().max(1) as f32;
+        let sum = |f: fn(&(&HeardNote, &HeardNote)) -> f32| pairs.iter().filter(|p| measured(p)).map(f).sum::<f32>();
+        let shift = sum(|p| p.0.loudness) / n - sum(|p| p.1.loudness) / n;
         let (mut cents, mut loud) = (0.0, 0.0);
-        for ((m, h), i) in self.memory.iter_mut().zip(heard).zip(imagined) {
+        for (m, (h, i)) in self.memory.iter_mut().zip(&pairs) {
+            if !measured(&(h, i)) {
+                continue;
+            }
             let dc = h.cents - i.cents;
             let dl = h.loudness - i.loudness - shift;
             cents += dc.abs() / n;
@@ -921,6 +1057,16 @@ impl Player {
 
     /// Play, listen and remember, `rounds` times. Returns what was heard each time,
     /// before the correction it led to.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// assert_eq!(player.rehearse(&phrase, 2).len(), 2);
+    /// ```
     pub fn rehearse(&mut self, phrase: &Phrase, rounds: usize) -> Vec<Reflection> {
         let imagined = self.imagine(phrase);
         (0..rounds)
@@ -935,8 +1081,19 @@ impl Player {
     /// Practise the tone itself: try small changes of pull, weight, contact and
     /// bite, and keep for each note what sounded fuller to the inner ear.
     /// Returns the mean fullness before each round.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// let fullness = player.practise(&phrase, 1);
+    /// assert_eq!((fullness.len(), player.memory.len()), (1, 1));
+    /// ```
     pub fn practise(&mut self, phrase: &Phrase, rounds: usize) -> Vec<f32> {
-        self.memory.resize(phrase.notes.len(), self.hand);
+        self.turn_to(phrase);
         let mut rng = Rng::new(self.seed ^ 0x5EED ^ self.take);
         let mut trace = Vec::with_capacity(rounds);
         for r in 0..rounds {
@@ -1142,6 +1299,16 @@ mod tests {
         let b = Bearing::from_array([3.0, -0.5, 0.0, -9.0]);
         assert_eq!(b.to_array(), [1.0, -0.5, 0.0, -1.0]);
     }
+}
+
+/// What makes a phrase the same tune: its pitches and lengths, not its dynamics.
+fn tune(phrase: &Phrase) -> u64 {
+    phrase.notes.iter().fold(phrase.notes.len() as u64, |h, n| {
+        let word = (n.midi.to_bits() as u64) << 32 | n.length.to_bits() as u64;
+        (h ^ word)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .rotate_left(29)
+    })
 }
 
 /// Share of the sound between about 1 and 2 kHz, in dB.

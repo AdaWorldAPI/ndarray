@@ -9,6 +9,9 @@ const FS: f64 = SAMPLE_RATE as f64;
 /// only from sound (the written pitch tells the ear where to listen).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HeardNote {
+    /// Whether a pitch was found near the written one. If not, `cents` is 0 without
+    /// meaning "in tune", and the player learns nothing from this note.
+    pub pitched: bool,
     /// Heard pitch minus written pitch, in cents.
     pub cents: f32,
     /// Loudness over all places of the inner ear, in arbitrary log units.
@@ -30,6 +33,16 @@ pub struct HeardNote {
 impl HeardNote {
     /// How full the tone is: the ear fires together, the ground tone carries, and
     /// the string has not jumped into the octave.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::HeardNote;
+    ///
+    /// let full = HeardNote { regular: 0.8, ground: 0.4, ..HeardNote::default() };
+    /// let split = HeardNote { hollow: 0.9, ..full };
+    /// assert!(full.fullness() > split.fullness());
+    /// ```
     pub fn fullness(&self) -> f32 {
         self.regular + 0.25 * self.ground - 0.5 * self.hollow
     }
@@ -58,6 +71,16 @@ impl Qualia {
     /// Pick the playable axes out of a 17-axis musical qualia vector, in the order
     /// valence, arousal, dominance, warmth, brightness, tension, clarity, social,
     /// nostalgia, sacredness, desire, grief, awe, shame, hope, edge, resolution hunger.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::Qualia;
+    ///
+    /// let mut axes = [0.0; 17];
+    /// axes[3] = 0.7; // warmth
+    /// assert_eq!(Qualia::from_axes17(&axes).warmth, 0.7);
+    /// ```
     pub fn from_axes17(v: &[f32; 17]) -> Self {
         Qualia {
             arousal: v[1],
@@ -69,11 +92,29 @@ impl Qualia {
     }
 
     /// The five axes as an array: arousal, warmth, brightness, clarity, edge.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::Qualia;
+    ///
+    /// let q = Qualia { arousal: 0.5, edge: -0.2, ..Qualia::default() };
+    /// assert_eq!(q.to_array(), [0.5, 0.0, 0.0, 0.0, -0.2]);
+    /// ```
     pub fn to_array(self) -> [f32; 5] {
         [self.arousal, self.warmth, self.brightness, self.clarity, self.edge]
     }
 
     /// Inverse of [`to_array`](Self::to_array).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::Qualia;
+    ///
+    /// let axes = [0.1, 0.2, 0.3, 0.4, 0.5];
+    /// assert_eq!(Qualia::from_array(axes).to_array(), axes);
+    /// ```
     pub fn from_array(a: [f32; 5]) -> Self {
         Qualia {
             arousal: a[0],
@@ -85,6 +126,15 @@ impl Qualia {
     }
 
     /// Straight-line distance between two feelings.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::Qualia;
+    ///
+    /// let far = Qualia { warmth: 0.6, clarity: 0.8, ..Qualia::default() };
+    /// assert!((far.distance(Qualia::default()) - 1.0).abs() < 1e-6);
+    /// ```
     pub fn distance(self, other: Self) -> f32 {
         self.to_array()
             .iter()
@@ -192,6 +242,15 @@ impl Ear {
     }
 
     /// Listen to one sounding note whose written pitch is `hz`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::Ear;
+    ///
+    /// // silence has no pitch, which is not the same as being in tune
+    /// assert!(!Ear::new().note(&[0.0; 9600], 440.0).pitched);
+    /// ```
     pub fn note(&self, sound: &[f32], hz: f32) -> HeardNote {
         let hz = hz as f64;
         let mean = sound.iter().map(|&v| v as f64).sum::<f64>() / sound.len().max(1) as f64;
@@ -200,7 +259,8 @@ impl Ear {
         if (x.len() as f64) < 4.0 * period {
             return HeardNote::default();
         }
-        let cents = pitch_cents(&x, hz, 80.0).unwrap_or(0.0);
+        let found = pitch_cents(&x, hz, 80.0);
+        let cents = found.unwrap_or(0.0);
         let lag = period * 2f64.powf(-cents / 1200.0);
         let skip = x.len() / 5;
         let (mut total, mut ground, mut center, mut sync) = (1e-12, 0.0, 0.0, 0.0);
@@ -231,6 +291,7 @@ impl Ear {
         let r = repeat(&high, lag).clamp(-1.0, 1.0);
         let power = |s: &[f64]| s.iter().map(|v| v * v).sum::<f64>() / s.len() as f64;
         HeardNote {
+            pitched: found.is_some(),
             cents: cents as f32,
             loudness: (10.0 * total.log2()) as f32,
             regular: (sync / total) as f32,
@@ -246,6 +307,18 @@ impl Ear {
 
     /// Listen to every note of a performance. `starts[i]` is when note `i` begins
     /// in the recording, in seconds.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// let take = player.play(&phrase);
+    /// let heard = player.listen(&phrase, &take);
+    /// assert!(heard[0].pitched && heard[0].cents.abs() < 60.0);
+    /// ```
     pub fn phrase(&self, sound: &[f32], phrase: &Phrase, starts: &[f32]) -> Vec<HeardNote> {
         phrase
             .notes

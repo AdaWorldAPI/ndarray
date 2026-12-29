@@ -62,6 +62,15 @@ pub struct Note {
 
 impl Note {
     /// Frequency in Hz.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+    ///
+    /// let p = Phrase::new(60.0).note(69.0, 1.0, Articulation::Legato);
+    /// assert_eq!(p.notes[0].hz(), 440.0);
+    /// ```
     pub fn hz(&self) -> f32 {
         440.0 * 2f32.powf((self.midi - 69.0) / 12.0)
     }
@@ -141,6 +150,15 @@ pub struct Phrase {
 
 impl Phrase {
     /// An empty phrase at `bpm` beats per minute.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+    ///
+    /// let p = Phrase::new(120.0).note(57.0, 1.0, Articulation::Detache);
+    /// assert_eq!(p.seconds(), 0.5);
+    /// ```
     pub fn new(bpm: f32) -> Self {
         Phrase {
             notes: Vec::new(),
@@ -152,6 +170,16 @@ impl Phrase {
     }
 
     /// A phrase from finished notes, for example from [`transcribe`](super::transcribe).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+    ///
+    /// let mut notes = Phrase::new(60.0).notes(&[(57.0, 1.0), (60.0, 1.0)], Articulation::Legato).notes;
+    /// notes.reverse();
+    /// assert_eq!(Phrase::from_notes(notes).notes[0].midi, 57.0);
+    /// ```
     pub fn from_notes(mut notes: Vec<Note>) -> Self {
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));
         let cursor = notes.last().map_or(0.0, |n| n.start + n.length);
@@ -163,18 +191,45 @@ impl Phrase {
     }
 
     /// Loudness of the notes that follow (0..1).
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Dynamic, Phrase};
+    ///
+    /// let p = Phrase::new(60.0).dynamic(Dynamic::FF).note(57.0, 1.0, Articulation::Detache);
+    /// assert_eq!(p.notes[0].dynamic, 1.0);
+    /// ```
     pub fn dynamic(mut self, dynamic: f32) -> Self {
         self.dynamic = dynamic.clamp(0.0, 1.0);
         self
     }
 
     /// Vibrato depth in cents of the notes that follow.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+    ///
+    /// let p = Phrase::new(60.0).vibrato(17.0).note(57.0, 1.0, Articulation::Legato);
+    /// assert_eq!(p.notes[0].vibrato, 17.0);
+    /// ```
     pub fn vibrato(mut self, cents: f32) -> Self {
         self.vibrato = cents.clamp(0.0, 80.0);
         self
     }
 
     /// Add one note of `beats` beats.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+    ///
+    /// let p = Phrase::new(60.0).note(57.0, 1.0, Articulation::Legato).note(60.0, 1.0, Articulation::Legato);
+    /// assert_eq!(p.notes[1].start, 1.0);
+    /// ```
     pub fn note(mut self, midi: f32, beats: f32, articulation: Articulation) -> Self {
         let length = beats.max(0.0) * self.beat;
         self.notes.push(Note {
@@ -190,18 +245,46 @@ impl Phrase {
     }
 
     /// Add several `(midi, beats)` notes spoken the same way.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+    ///
+    /// let p = Phrase::new(60.0).notes(&[(57.0, 1.0), (60.0, 2.0)], Articulation::Legato);
+    /// assert_eq!((p.notes.len(), p.seconds()), (2, 3.0));
+    /// ```
     pub fn notes(self, line: &[(f32, f32)], articulation: Articulation) -> Self {
         line.iter()
             .fold(self, |p, &(midi, beats)| p.note(midi, beats, articulation))
     }
 
     /// Silence of `beats` beats.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+    ///
+    /// let p = Phrase::new(60.0).rest(2.0).note(57.0, 1.0, Articulation::Detache);
+    /// assert_eq!(p.notes[0].start, 2.0);
+    /// ```
     pub fn rest(mut self, beats: f32) -> Self {
         self.cursor += beats.max(0.0) * self.beat;
         self
     }
 
     /// Break a chord into `count` notes of `beats` beats each.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Pattern, Phrase};
+    ///
+    /// let p = Phrase::new(60.0).arpeggio(&[57.0, 60.0, 64.0], Pattern::UpDown, 4, 0.25, Articulation::Spiccato);
+    /// let line: Vec<f32> = p.notes.iter().map(|n| n.midi).collect();
+    /// assert_eq!(line, [57.0, 60.0, 64.0, 60.0]);
+    /// ```
     pub fn arpeggio(
         self, chord: &[f32], pattern: Pattern, count: usize, beats: f32, articulation: Articulation,
     ) -> Self {
@@ -212,6 +295,17 @@ impl Phrase {
     }
 
     /// Let the loudness of the whole phrase so far grow or fade from `from` to `to`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Dynamic, Phrase};
+    ///
+    /// let p = Phrase::new(60.0)
+    ///     .notes(&[(57.0, 1.0), (59.0, 1.0), (60.0, 1.0)], Articulation::Legato)
+    ///     .hairpin(Dynamic::PP, Dynamic::FF);
+    /// assert!(p.notes[0].dynamic < p.notes[2].dynamic);
+    /// ```
     pub fn hairpin(mut self, from: f32, to: f32) -> Self {
         let end = self.notes.last().map_or(1.0, |n| n.start.max(1e-3));
         for n in &mut self.notes {
@@ -289,13 +383,13 @@ impl Phrase {
                 let from = mine().map(|x| x.start).fold(f32::MAX, f32::min);
                 let to = mine().map(|x| x.start + x.length).fold(0.0, f32::max);
                 let bow = (core::f32::consts::PI * ((mid(x) - from) / (to - from).max(1e-3)).clamp(0.0, 1.0)).sin();
-                let far = (mid(x) - climax).abs() / climax.max(total - climax);
+                let far = (mid(x) - climax).abs() / climax.max(total - climax).max(1e-6);
                 let leap = if i > 0 {
                     ((x.midi - self.notes[i - 1].midi) / 12.0).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
-                let held = (x.length / mean_len - 1.0).clamp(0.0, 1.0);
+                let held = (x.length / mean_len.max(1e-6) - 1.0).clamp(0.0, 1.0);
                 0.38 * height(mid(x), 0.35) + 0.30 * (1.0 - far) + 0.16 * bow + 0.08 * leap + 0.08 * held
             })
             .collect();
@@ -311,6 +405,15 @@ impl Phrase {
     }
 
     /// Move every note by `semitones`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+    ///
+    /// let p = Phrase::new(60.0).note(57.0, 1.0, Articulation::Legato).transposed(12.0);
+    /// assert_eq!(p.notes[0].midi, 69.0);
+    /// ```
     pub fn transposed(mut self, semitones: f32) -> Self {
         for n in &mut self.notes {
             n.midi += semitones;
@@ -319,6 +422,15 @@ impl Phrase {
     }
 
     /// Length in seconds.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+    ///
+    /// let p = Phrase::new(60.0).note(57.0, 1.0, Articulation::Legato).rest(0.5);
+    /// assert_eq!(p.seconds(), 1.5);
+    /// ```
     pub fn seconds(&self) -> f32 {
         self.cursor
             .max(self.notes.last().map_or(0.0, |n| n.start + n.length))

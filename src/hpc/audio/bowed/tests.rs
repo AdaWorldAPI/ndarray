@@ -375,7 +375,9 @@ fn notes_sound_at_their_written_pitch() {
             violin.render(bow, &mut block);
             out.extend(block.iter().map(|s| s[0]));
         }
-        let cents = Ear::new().note(&out[7200..], hz).cents;
+        let heard = Ear::new().note(&out[7200..], hz);
+        assert!(heard.pitched, "{midi}: no pitch");
+        let cents = heard.cents;
         assert!(cents.abs() < 6.0, "{midi}: {cents}");
     }
 }
@@ -433,4 +435,67 @@ fn golden_and_earthy_ground_add_up() {
     };
     let (golden, both) = (low(ViolinPreset::golden()), low(ViolinPreset::golden_earth()));
     assert!(both > 0.6 * golden, "{both} against {golden}");
+}
+
+#[test]
+fn what_was_learned_for_one_phrase_stays_with_it() {
+    let line = |a: f32, b: f32| Phrase::new(120.0).notes(&[(a, 0.5), (b, 0.5)], Articulation::Detache);
+    let (first, second) = (line(57.0, 60.0), line(64.0, 62.0));
+    let mut player = Player::new(ViolinPreset::golden(), 5);
+    let fresh = player.clone().play(&second).audio;
+    player.rehearse(&first, 0);
+    player.memory = vec![
+        NoteMemory {
+            cents: 60.0,
+            ..player.hand
+        };
+        2
+    ];
+    let heard = player.imagine(&first);
+    player.reflect(&first, &heard, &heard);
+    assert_eq!(player.clone().play(&second).audio, fresh);
+    // softer or louder, it is still the same tune
+    assert_ne!(player.clone().play(&first).audio, Player::new(ViolinPreset::golden(), 5).play(&first).audio);
+}
+
+#[test]
+fn silence_is_not_in_tune_and_teaches_nothing() {
+    let phrase = Phrase::new(60.0).note(57.0, 0.5, Articulation::Detache);
+    let mut player = Player::new(ViolinPreset::golden(), 5);
+    let imagined = player.imagine(&phrase);
+    assert!(imagined[0].pitched);
+    let silence = Ear::new().phrase(&vec![0.0; 48_000], &phrase, &[0.0]);
+    assert!(!silence[0].pitched);
+    player.reflect(&phrase, &silence, &imagined);
+    assert_eq!(player.memory, [player.hand]);
+}
+
+#[test]
+fn the_ear_catches_soft_notes_and_the_very_end() {
+    let tone = |hz: f32, amp: f32, n: usize| {
+        (0..n).map(move |i| {
+            let t = i as f32 / 48_000.0;
+            let end = n as f32 / 48_000.0 - t;
+            amp * (core::f32::consts::TAU * hz * t).sin() * (t.min(end) * 100.0).min(1.0)
+        })
+    };
+    let gap = || core::iter::repeat_n(0.0f32, 9_600);
+    let pcm: Vec<f32> = tone(440.0, 0.5, 24_000)
+        .chain(gap())
+        .chain(tone(523.25, 0.005, 24_000))
+        .collect();
+    let heard = transcribe(&pcm, 48_000);
+    let pitch: Vec<i32> = heard.notes.iter().map(|n| n.midi.round() as i32).collect();
+    assert_eq!(pitch, [69, 72]);
+    // 80 ms and not a sample of silence after it
+    let short: Vec<f32> = tone(440.0, 0.3, 3_840).collect();
+    assert_eq!(transcribe(&short, 48_000).notes.len(), 1);
+}
+
+#[test]
+fn a_phrase_without_length_keeps_finite_dynamics() {
+    let p = Phrase::new(60.0)
+        .notes(&[(57.0, 0.0), (60.0, 0.0)], Articulation::Detache)
+        .shaped(Dynamic::PP, Dynamic::FF, 1.0);
+    assert!(p.notes.iter().all(|n| n.dynamic.is_finite()));
 }

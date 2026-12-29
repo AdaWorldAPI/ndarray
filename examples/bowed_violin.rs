@@ -7,6 +7,8 @@
 //! With one (raw mono `f32`, little endian, and its sample rate) it writes down
 //! the melody it hears, rehearses it, and plays it back.
 
+use std::io::{Error, ErrorKind};
+
 use ndarray::hpc::audio::bowed::{transcribe, Articulation::*, Dynamic, Pattern, Phrase, Player, ViolinPreset};
 
 fn study() -> Phrase {
@@ -50,7 +52,12 @@ fn main() -> std::io::Result<()> {
                 .iter()
                 .map(|b| f32::from_le_bytes(*b))
                 .collect();
-            let rate = args.get(2).and_then(|r| r.parse().ok()).unwrap_or(48_000);
+            let rate = match args.get(2) {
+                Some(r) => r
+                    .parse()
+                    .map_err(|_| Error::new(ErrorKind::InvalidInput, format!("not a sample rate in Hz: {r}")))?,
+                None => 48_000,
+            };
             transcribe(&pcm, rate)
         }
         None => study(),

@@ -5,6 +5,7 @@ use super::phrase::{Articulation, Note, Phrase};
 
 const HOP: usize = 480; // 10 ms
 const WINDOW: usize = 1536;
+const SHORTEST: usize = 640; // the least sound that shows two periods of 150 Hz
 
 /// One moment of a melody line.
 #[derive(Clone, Copy, Debug)]
@@ -31,9 +32,10 @@ fn follow(x: &[f64]) -> Vec<Moment> {
     let (lo, hi) = (SAMPLE_RATE as usize / 2400, SAMPLE_RATE as usize / 150);
     let mut out = Vec::with_capacity(x.len() / HOP);
     let mut start = 0;
-    while start + WINDOW + hi + 1 < x.len() {
-        let w = &x[start..start + WINDOW];
-        let power = w.iter().map(|v| v * v).sum::<f64>() / WINDOW as f64;
+    // towards the end the window shrinks, so that a last note is heard to its end
+    while start + SHORTEST + hi + 1 < x.len() {
+        let w = &x[start..start + WINDOW.min(x.len() - start - hi - 1)];
+        let power = w.iter().map(|v| v * v).sum::<f64>() / w.len() as f64;
         let level = (10.0 * (power + 1e-14).log10()) as f32;
         let mut midi = f32::NAN;
         if power > 1e-10 {
@@ -65,6 +67,13 @@ fn follow(x: &[f64]) -> Vec<Moment> {
         out.push(Moment { midi, level });
         start += HOP;
     }
+    // too little is left to find a pitch: what sounded last goes on as long as it is heard
+    while let Some(&last) = out.last().filter(|_| start + HOP <= x.len()) {
+        let power = x[start..start + HOP].iter().map(|v| v * v).sum::<f64>() / HOP as f64;
+        let level = (10.0 * (power + 1e-14).log10()) as f32;
+        out.push(Moment { level, ..last });
+        start += HOP;
+    }
     out
 }
 
@@ -79,6 +88,7 @@ fn median(mut v: Vec<f32>) -> f32 {
 /// Heard are pitch, timing, loudness, vibrato depth, and whether notes were
 /// tied, detached, short, or repeated as a tremolo. The recording should hold one
 /// voice at a time between about 150 Hz and 2400 Hz; chords are not separated.
+/// Notes may be up to 50 dB softer than the loudest one.
 ///
 /// # Example
 ///
@@ -102,7 +112,25 @@ pub fn transcribe(pcm: &[f32], sample_rate: u32) -> Phrase {
     let x = resample(pcm, sample_rate.max(1));
     let line = follow(&x);
     let top = line.iter().map(|m| m.level).fold(f32::MIN, f32::max);
-    let alive = |m: &Moment| m.midi.is_finite() && m.level > top - 32.0;
+    let loud_enough = |m: &Moment| m.midi.is_finite() && m.level > top - 32.0;
+    // a soft note also counts if it holds its level; a loud one ringing out does not
+    let holds = |i: usize| {
+        let soft = |m: &Moment| m.midi.is_finite() && m.level > top - 50.0;
+        line.get(i..i + 7)
+            .is_some_and(|w| w.iter().all(soft) && w[6].level > w[0].level - 2.0)
+    };
+    let mut soft_note = vec![false; line.len()];
+    for i in 0..line.len() {
+        if holds(i) {
+            soft_note[i..i + 7].fill(true);
+        }
+    }
+    let voice: Vec<bool> = line
+        .iter()
+        .zip(&soft_note)
+        .map(|(m, s)| *s || loud_enough(m))
+        .collect();
+    let alive = |i: usize| voice.get(i).copied().unwrap_or(false);
     // cut the line into notes: silence, a lasting change of pitch, or a new attack
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut from: Option<usize> = None;
@@ -111,13 +139,13 @@ pub fn transcribe(pcm: &[f32], sample_rate: u32) -> Phrase {
     for i in 0..line.len() {
         let m = &line[i];
         let Some(a) = from else {
-            if alive(m) && line.get(i + 1).is_some_and(alive) {
+            if alive(i) && alive(i + 1) {
                 from = Some(i);
                 (valley, crest) = (f32::MAX, m.level);
             }
             continue;
         };
-        if !alive(m) && !line.get(i + 1).is_some_and(alive) {
+        if !alive(i) && !alive(i + 1) {
             spans.push((a, i));
             from = None;
             continue;
@@ -129,16 +157,14 @@ pub fn transcribe(pcm: &[f32], sample_rate: u32) -> Phrase {
             valley.min(m.level)
         };
         let recent = median(
-            line[a.max(i.saturating_sub(12))..i]
-                .iter()
-                .filter(|m| alive(m))
-                .map(|m| m.midi)
+            (a.max(i.saturating_sub(12))..i)
+                .filter(|&k| alive(k))
+                .map(|k| line[k].midi)
                 .collect(),
         );
-        let ahead: Vec<f32> = line[i..(i + 4).min(line.len())]
-            .iter()
-            .filter(|m| alive(m))
-            .map(|m| m.midi)
+        let ahead: Vec<f32> = (i..i + 4)
+            .filter(|&k| alive(k))
+            .map(|k| line[k].midi)
             .collect();
         let moved = ahead.len() >= 3 && ahead.iter().all(|p| (p - recent).abs() > 0.62) && {
             let m = median(ahead.clone());

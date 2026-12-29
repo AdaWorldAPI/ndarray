@@ -38,6 +38,14 @@ pub struct BowFrame {
 
 impl BowFrame {
     /// A resting bow, lifted off the string.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::BowFrame;
+    ///
+    /// assert_eq!(BowFrame::rest(440.0).force, 0.0);
+    /// ```
     pub fn rest(pitch_hz: f32) -> Self {
         BowFrame {
             pitch_hz,
@@ -119,6 +127,15 @@ pub struct ViolinPreset {
 
 impl ViolinPreset {
     /// The approved preset: warm body, open f-holes, no wall echo, golden rotation.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Rotation, ViolinPreset};
+    ///
+    /// let violin = ViolinPreset::golden();
+    /// assert_eq!((violin.modes.len(), violin.rotation), (131, Rotation::Golden));
+    /// ```
     pub fn golden() -> Self {
         ViolinPreset {
             modes: GOLDEN_MODES.to_vec(),
@@ -206,6 +223,14 @@ impl ViolinPreset {
     }
 
     /// The same violin with its resonances turning in lockstep.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{Rotation, ViolinPreset};
+    ///
+    /// assert_eq!(ViolinPreset::locked().rotation, Rotation::Locked);
+    /// ```
     pub fn locked() -> Self {
         ViolinPreset {
             rotation: Rotation::Locked,
@@ -497,6 +522,17 @@ pub struct Violin {
 
 impl Violin {
     /// Build the instrument. The seed fixes the hair's grain.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{BowFrame, Violin, ViolinPreset, FRAME};
+    ///
+    /// let mut violin = Violin::new(&ViolinPreset::golden(), 1);
+    /// let mut out = [[0.0; 2]; FRAME];
+    /// violin.render(BowFrame::rest(220.0), &mut out);
+    /// assert!(out.iter().flatten().all(|v| v.abs() < 1e-3));
+    /// ```
     pub fn new(preset: &ViolinPreset, seed: u64) -> Self {
         let mut lanes = Vec::with_capacity(preset.modes.len().div_ceil(8));
         let mut b0_sum = 0.0;
@@ -579,6 +615,20 @@ impl Violin {
 
     /// How often the string has slipped under the hair so far. One slip per
     /// period of the note is the normal motion of a bowed string.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{BowFrame, Violin, ViolinPreset, FRAME};
+    ///
+    /// let mut violin = Violin::new(&ViolinPreset::golden(), 1);
+    /// let mut out = [[0.0; 2]; FRAME];
+    /// let bow = BowFrame { speed: 0.4, force: 1.5, ..BowFrame::rest(220.0) };
+    /// for _ in 0..100 {
+    ///     violin.render(bow, &mut out);
+    /// }
+    /// assert!(violin.slips() > 0);
+    /// ```
     pub fn slips(&self) -> u64 {
         self.slips
     }
@@ -594,6 +644,21 @@ impl Violin {
     }
 
     /// Move the bow to `next` over one millisecond and write 48 stereo samples.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{BowFrame, Violin, ViolinPreset, FRAME};
+    ///
+    /// // each call is the next millisecond; the string keeps sounding from one to the next
+    /// let mut violin = Violin::new(&ViolinPreset::golden(), 1);
+    /// let mut out = [[0.0; 2]; FRAME];
+    /// let bow = BowFrame { speed: 0.4, force: 1.5, ..BowFrame::rest(220.0) };
+    /// for _ in 0..100 {
+    ///     violin.render(bow, &mut out);
+    /// }
+    /// assert!(out.iter().any(|s| s[0] != 0.0));
+    /// ```
     pub fn render(&mut self, next: BowFrame, out: &mut [[f32; 2]; FRAME]) {
         const KS: f64 = 40_000.0; // stiffness of the hair, N/m
         const CS: f64 = 4.0; // damping of the hair, N s/m

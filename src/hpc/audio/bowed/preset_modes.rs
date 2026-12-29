@@ -6,6 +6,17 @@
 //! a measured instrument.
 
 /// One resonance: `[frequency_hz, q, admittance, radiation]`.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{ViolinPreset, GOLDEN_MODES};
+///
+/// let [hz, sharpness, admittance, _radiation] = GOLDEN_MODES[0];
+/// assert!(hz > 0.0 && sharpness > 0.0 && admittance > 0.0);
+/// let violin = ViolinPreset { modes: GOLDEN_MODES.to_vec(), ..ViolinPreset::golden() };
+/// assert_eq!(violin.modes[0][0], hz);
+/// ```
 pub type ModeRow = [f64; 4];
 
 /// The 131 resonances of the golden preset, sorted by frequency.
