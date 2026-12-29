@@ -24,3 +24,4 @@ pub mod phase;
 pub mod codec_map;
 pub mod synth;
 pub mod bowed;
+pub mod fargan;
