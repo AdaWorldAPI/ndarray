@@ -1,6 +1,18 @@
 //! Phrasing: what is played, and how it is spoken by the bow.
 
 /// How one note is spoken.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+///
+/// let p = Phrase::new(60.0)
+///     .note(57.0, 1.0, Articulation::Legato)
+///     .note(60.0, 1.0, Articulation::Trill { semitones: 2.0, rate: 6.0 })
+///     .note(64.0, 1.0, Articulation::Tremolo(8.0));
+/// assert_eq!(p.notes[2].articulation, Articulation::Tremolo(8.0));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Articulation {
     /// One bow stroke per note, connected, with a consonant at every turn.
@@ -26,6 +38,15 @@ pub enum Articulation {
 }
 
 /// Written loudness marks as values for [`Phrase::dynamic`] and [`Phrase::shaped`].
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::Dynamic;
+///
+/// let steps = [Dynamic::PP, Dynamic::P, Dynamic::MP, Dynamic::MF, Dynamic::F, Dynamic::FF];
+/// assert!(steps.is_sorted());
+/// ```
 pub struct Dynamic;
 
 impl Dynamic {
@@ -44,6 +65,16 @@ impl Dynamic {
 }
 
 /// One note of a phrase.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{Articulation, Phrase};
+///
+/// let p = Phrase::new(120.0).note(69.0, 1.0, Articulation::Detache);
+/// let note = p.notes[0];
+/// assert_eq!((note.start, note.length, note.midi), (0.0, 0.5, 69.0));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Note {
     /// Pitch as a MIDI note number; fractions are allowed (69.0 is A4 at 440 Hz).
@@ -77,6 +108,15 @@ impl Note {
 }
 
 /// Order in which the notes of a chord are broken.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{Articulation, Pattern, Phrase};
+///
+/// let p = Phrase::new(60.0).arpeggio(&[57.0, 60.0, 64.0], Pattern::Down, 3, 0.25, Articulation::Spiccato);
+/// assert_eq!(p.notes[0].midi, 64.0);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pattern {
     /// Low to high, again and again.
@@ -178,7 +218,10 @@ impl Phrase {
     ///
     /// let mut notes = Phrase::new(60.0).notes(&[(57.0, 1.0), (60.0, 1.0)], Articulation::Legato).notes;
     /// notes.reverse();
-    /// assert_eq!(Phrase::from_notes(notes).notes[0].midi, 57.0);
+    /// let p = Phrase::from_notes(notes);
+    /// assert_eq!(p.notes[0].midi, 57.0);
+    /// // a beat lasts one second in what is added afterwards
+    /// assert_eq!(p.note(64.0, 1.0, Articulation::Legato).seconds(), 3.0);
     /// ```
     pub fn from_notes(mut notes: Vec<Note>) -> Self {
         notes.sort_by(|a, b| a.start.total_cmp(&b.start));

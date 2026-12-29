@@ -40,6 +40,16 @@ const BOW: f64 = 0.62;
 ///
 /// `cents` and `speed` are corrections remembered from listening; the rest is
 /// skill found by practice. Values are natural logs except `cents` and `contact`.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{NoteMemory, Player, ViolinPreset};
+///
+/// let mut player = Player::new(ViolinPreset::golden(), 7);
+/// player.hand = NoteMemory { weight: 0.2, ..NoteMemory::default() };
+/// assert_eq!(player.hand.weight, 0.2);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NoteMemory {
     /// Finger correction in cents.
@@ -143,6 +153,15 @@ impl Default for NoteMemory {
 }
 
 /// How the hand finds the right pressure for a string.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{Grip, Player, ViolinPreset};
+///
+/// let mut player = Player::new(ViolinPreset::golden(), 7);
+/// player.grip = Grip::Yield { flow: 0.36, push: 2.0 };
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Grip {
     /// A set arm weight, the same for every string.
@@ -187,6 +206,14 @@ pub struct ArmCurve {
 
 impl ArmCurve {
     /// The curve the confident hand found on the golden violin.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::ArmCurve;
+    ///
+    /// assert!(!ArmCurve::by_ear().points.is_empty());
+    /// ```
     pub fn by_ear() -> Self {
         ArmCurve {
             points: BY_EAR.to_vec(),
@@ -220,6 +247,15 @@ impl ArmCurve {
 }
 
 /// The bearing of the whole hand, each lever from -1 to 1.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::Bearing;
+///
+/// let bold = Bearing { weight: 0.5, bite: 0.4, ..Bearing::default() };
+/// assert_eq!((bold.speed, bold.weight), (0.0, 0.5));
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bearing {
     /// Slower or faster bow.
@@ -249,6 +285,17 @@ impl Bearing {
 }
 
 /// A finished performance.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+///
+/// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+/// let mut player = Player::new(ViolinPreset::golden(), 7);
+/// let take = player.play(&phrase);
+/// assert_eq!((take.starts.len(), take.slips.len()), (1, 1));
+/// ```
 #[derive(Clone, Debug)]
 pub struct Performance {
     /// Stereo samples at [`SAMPLE_RATE`].
@@ -318,6 +365,17 @@ impl Performance {
 }
 
 /// How far one step of learning got.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, ViolinPreset};
+///
+/// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+/// let mut player = Player::new(ViolinPreset::golden(), 7);
+/// let first = player.rehearse(&phrase, 1)[0];
+/// assert!(first.cents >= 0.0 && first.loudness >= 0.0);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reflection {
     /// Mean distance from the imagined pitch, in cents.
@@ -327,6 +385,20 @@ pub struct Reflection {
 }
 
 /// Result of [`Player::feel`].
+///
+/// # Example
+///
+/// ```no_run
+/// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, Qualia, ViolinPreset};
+///
+/// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+/// let mut player = Player::new(ViolinPreset::golden(), 7);
+/// let aim = Qualia { arousal: 0.6, ..Qualia::default() };
+/// let feeling = player.feel(&phrase, aim, 2, 4);
+/// if feeling.reach.arousal < 3.0 {
+///     println!("this hand cannot make that difference heard");
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Feeling {
     /// The bearing the hand settled on.
@@ -464,6 +536,16 @@ impl Player {
     /// `takes` times through the inner ear, and feels in the hand whether the string
     /// catches once per period. A way that is not clearly better than the present
     /// one is not taken up.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ndarray::hpc::audio::bowed::{Player, ViolinPreset};
+    ///
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// let arm = player.feel_out_string(3); // several hundred short takes
+    /// assert_eq!(arm.points.len(), 9);
+    /// ```
     pub fn feel_out_string(&mut self, takes: usize) -> &ArmCurve {
         let takes = takes.max(3) as u64;
         let base = Player {
@@ -1152,6 +1234,18 @@ impl Player {
     /// scale of each axis is its own reach: 1 is the furthest a single lever took
     /// it. Every try is played `takes` times, because one take of a bowed string
     /// says little about the next; effects smaller than that scatter are ignored.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ndarray::hpc::audio::bowed::{Articulation, Phrase, Player, Qualia, ViolinPreset};
+    ///
+    /// let phrase = Phrase::new(120.0).note(57.0, 0.5, Articulation::Detache);
+    /// let mut player = Player::new(ViolinPreset::golden(), 7);
+    /// let aim = Qualia { arousal: 0.6, ..Qualia::default() };
+    /// let feeling = player.feel(&phrase, aim, 2, 4);
+    /// assert_eq!(player.bearing, feeling.bearing);
+    /// ```
     pub fn feel(&mut self, phrase: &Phrase, aim: Qualia, rounds: usize, takes: usize) -> Feeling {
         let takes = takes.max(2) as u64;
         let first = self.take + 1;

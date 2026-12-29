@@ -9,8 +9,25 @@ use super::rng::Rng;
 use crate::simd::F64x8;
 
 /// Output sample rate in Hz.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{FRAME, SAMPLE_RATE};
+///
+/// assert_eq!(SAMPLE_RATE as usize / FRAME, 1000); // frames a second
+/// ```
 pub const SAMPLE_RATE: u32 = 48_000;
 /// Output samples per control frame (1 ms).
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{BowFrame, Violin, ViolinPreset, FRAME};
+///
+/// let mut block = [[0.0; 2]; FRAME]; // one millisecond, left and right
+/// Violin::new(&ViolinPreset::golden(), 1).render(BowFrame::rest(220.0), &mut block);
+/// ```
 pub const FRAME: usize = 48;
 
 const OVERSAMPLE: usize = 4;
@@ -21,6 +38,15 @@ const DELAY: usize = 8192;
 const SLOW: usize = 16;
 
 /// What the player does at one instant. One frame is sent per millisecond.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::BowFrame;
+///
+/// let bow = BowFrame { speed: 0.4, force: 1.5, ..BowFrame::rest(220.0) };
+/// assert_eq!((bow.pitch_hz, bow.speed), (220.0, 0.4));
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BowFrame {
     /// Stopped pitch of the string in Hz.
@@ -75,6 +101,15 @@ impl BowFrame {
 }
 
 /// How the body resonances turn against each other over time.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{Rotation, ViolinPreset};
+///
+/// let still = ViolinPreset { rotation: Rotation::Still, ..ViolinPreset::golden() };
+/// assert_ne!(still.rotation, ViolinPreset::golden().rotation);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rotation {
     /// The body stands still.

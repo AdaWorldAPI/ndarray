@@ -20,6 +20,14 @@
 pub type ModeRow = [f64; 4];
 
 /// The 131 resonances of the golden preset, sorted by frequency.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::GOLDEN_MODES;
+///
+/// assert!(GOLDEN_MODES.is_sorted_by(|a, b| a[0] <= b[0])); // from low to high
+/// ```
 pub const GOLDEN_MODES: [ModeRow; 131] = [
     [273.0, 14.0, 0.012, -2.0255],
     [322.0, 26.0, 0.012, -3.65384],
@@ -155,6 +163,14 @@ pub const GOLDEN_MODES: [ModeRow; 131] = [
 ];
 
 /// The 120 resonances of the earthy preset, sorted by frequency.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{ViolinPreset, EARTHY_MODES};
+///
+/// assert_eq!(ViolinPreset::earthy().modes, EARTHY_MODES);
+/// ```
 pub const EARTHY_MODES: [ModeRow; 120] = [
     [276.74, 20.239, 0.0192, 4.65591],
     [404.38, 37.947, 0.02, 1.13256],

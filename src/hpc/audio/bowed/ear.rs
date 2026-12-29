@@ -7,6 +7,16 @@ const FS: f64 = SAMPLE_RATE as f64;
 
 /// What was heard of one note. Nothing in here comes from the score's intention,
 /// only from sound (the written pitch tells the ear where to listen).
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::HeardNote;
+///
+/// // `cents` means something only where a pitch was found
+/// let nothing = HeardNote::default();
+/// assert_eq!((nothing.pitched, nothing.cents), (false, 0.0));
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HeardNote {
     /// Whether a pitch was found near the written one. If not, `cents` is 0 without
@@ -53,6 +63,15 @@ impl HeardNote {
 /// Zero is the player's own neutral performance of the same notes. The names
 /// follow the axes of the musical qualia vectors; axes such as grief or hope
 /// have no measurable counterpart in a single tone and are left out on purpose.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::Qualia;
+///
+/// let glowing = Qualia { warmth: 0.8, edge: -0.3, ..Qualia::default() };
+/// assert!(glowing.warmth > glowing.brightness);
+/// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Qualia {
     /// Energy: how loud and driven.
@@ -232,6 +251,15 @@ impl Default for Ear {
 
 impl Ear {
     /// Eighteen places from 180 Hz to 7 kHz.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::Ear;
+    ///
+    /// let heard = Ear::new().note(&[0.0; 100], 440.0); // too short to judge
+    /// assert!(!heard.pitched);
+    /// ```
     pub fn new() -> Self {
         let n = 18;
         Ear {
