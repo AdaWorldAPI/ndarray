@@ -4815,3 +4815,10 @@ needs a split-load benchmark first, never a claim.
 - The gemm kernel is generic over f32/f64. Doing only that made it 2 to 9 % slower, because every element type got its own copy of the inner loop. The loop is now one non-generic `kernel` (`#[inline(never)]`), at the old speed within noise.
 - Measured on an AVX-512 host: `bhqd,bhkd->bhqk` costs the same as `matmul_f32_batched_wide` on a transposed operand. Swapping the factors for a narrow result was slower for 1 to 9 columns, so it is not done.
 - Loose end: `bi,bi->b` runs one dot product at a time and does not vectorize over `b`.
+
+## 2026-12-29 — `hpc::evidence`: a learner has to beat its rival before it is adopted (branch claude/evidence)
+
+- `src/hpc/evidence.rs`. `commit → observe → Ledger → Verdict → NarsTruth`; the order is enforced by the types. Exact sign-flip test up to 20 groups, drawn patterns above, Holm, points and ranges, abstention.
+- Copied groups are refused. Groups whose rival loss spreads less than 5 % count as one observation and never lead to adoption; the 5 % is a working choice.
+- Same p-values as the EXO-667 scorer on the violin laboratory's export (0.759765625 and 0.00048828125).
+- Knows no model format. `lance-graph-onnx` sits above ndarray, so an ONNX learner hands in its numbers from there.
