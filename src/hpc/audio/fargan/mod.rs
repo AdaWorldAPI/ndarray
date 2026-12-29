@@ -72,18 +72,67 @@ use crate::hpc::models::layers::matmul_vec;
 use crate::simd::{F32x16, I32x16, I8x64, U8x64};
 
 /// Samples per second.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::fargan::{FRAME, SAMPLE_RATE};
+/// assert_eq!(SAMPLE_RATE / FRAME, 100); // frames per second
+/// ```
 pub const SAMPLE_RATE: usize = 16_000;
 /// Samples per call of [`Fargan::speak`]: 10 ms.
+///
+/// # Example
+///
+/// ```
+/// let pcm = [0.0f32; ndarray::hpc::audio::fargan::FRAME];
+/// assert_eq!(pcm.len(), 160);
+/// ```
 pub const FRAME: usize = 160;
 /// Numbers per frame: 18 cepstral coefficients, [`PITCH`], [`VOICING`].
+///
+/// # Example
+///
+/// ```
+/// let frame = [0.0f32; ndarray::hpc::audio::fargan::FEATURES];
+/// assert_eq!(frame.len(), 20);
+/// ```
 pub const FEATURES: usize = 20;
 /// Index of the pitch, in octaves: `log2(256 / period) - 1.5`.
 ///
 /// Adding 1 raises the voice by an octave.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::fargan::{FEATURES, PITCH, SAMPLE_RATE};
+///
+/// let mut frame = [0.0f32; FEATURES];
+/// let period = SAMPLE_RATE as f32 / 125.0; // 125 Hz
+/// frame[PITCH] = (256.0 / period).log2() - 1.5;
+/// assert_eq!(frame[PITCH], -0.5);
+/// ```
 pub const PITCH: usize = 18;
 /// Index of the voicing, about -0.5 (noise) to 0.5 (clear tone).
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::fargan::{FEATURES, VOICING};
+///
+/// let mut whispered = [0.0f32; FEATURES];
+/// whispered[VOICING] = -0.5;
+/// assert_eq!(whispered[FEATURES - 1], -0.5);
+/// ```
 pub const VOICING: usize = 19;
 /// Longest pitch period in samples that is used by default. See the module text.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::fargan::{LONGEST_PERIOD, SAMPLE_RATE};
+/// assert_eq!(SAMPLE_RATE / LONGEST_PERIOD, 63); // Hz
+/// ```
 pub const LONGEST_PERIOD: usize = 252;
 
 const SUB: usize = FRAME / 4;
@@ -99,6 +148,15 @@ const WIDEST: usize = 704;
 const FEATURE_LIMIT: f32 = 1e6;
 
 /// How the large layers are computed.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::fargan::{Fargan, Precision};
+///
+/// // 32 bits need the 32-bit arrays, 8 bits the 8-bit ones
+/// assert!(Fargan::from_opus(&[], Precision::F32).is_err());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Precision {
     /// Opus's 8-bit weights, activations as unsigned bytes. The fast one.
@@ -110,6 +168,15 @@ pub enum Precision {
 }
 
 /// Why a weight file or a frame was refused.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::fargan::{Fargan, Precision};
+///
+/// let error = Fargan::from_opus(&[], Precision::Int8).unwrap_err();
+/// assert_eq!(error.to_string(), "weight array cond_net_pembed_weights_float is missing");
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FarganError {
     /// The bytes at this offset are not a weight record.
@@ -371,6 +438,18 @@ impl Gru {
 /// What one voice carries from frame to frame: about 4.5 kB.
 ///
 /// Made by [`Fargan::voice`]. Clone it to continue one moment in two ways.
+///
+/// # Example
+///
+/// ```no_run
+/// use ndarray::hpc::audio::fargan::{Fargan, Precision, FEATURES};
+///
+/// let model = Fargan::from_opus(&std::fs::read("weights_blob.bin")?, Precision::Int8)?;
+/// let now = model.voice(&[0.0; FEATURES])?;
+/// let other = now.clone();
+/// assert_eq!(now, other);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Voice {
     deemphasis: f32,
@@ -384,6 +463,17 @@ pub struct Voice {
 }
 
 /// The network. One model can serve any number of [`Voice`]s at the same time.
+///
+/// # Example
+///
+/// ```no_run
+/// use ndarray::hpc::audio::fargan::{Fargan, Precision, FEATURES};
+///
+/// let model = Fargan::from_opus(&std::fs::read("weights_blob.bin")?, Precision::Int8)?;
+/// let anna = model.voice(&[0.0; FEATURES])?;
+/// let ben = model.voice(&[0.1; FEATURES])?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub struct Fargan {
     period_embedding: Vec<f32>,
     dense1: Layer,
@@ -460,6 +550,16 @@ impl Fargan {
     ///
     /// Lowered deep voices can then ring; see the module text. Meant for comparison
     /// with Opus.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ndarray::hpc::audio::fargan::{Fargan, Precision};
+    ///
+    /// let model = Fargan::from_opus(&std::fs::read("weights_blob.bin")?, Precision::Int8)?;
+    /// let as_opus = model.with_opus_pitch_range();
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     pub fn with_opus_pitch_range(mut self) -> Self {
         self.longest = MEMORY;
@@ -467,6 +567,16 @@ impl Fargan {
     }
 
     /// How the large layers are computed.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ndarray::hpc::audio::fargan::{Fargan, Precision};
+    ///
+    /// let model = Fargan::from_opus(&std::fs::read("weights_blob.bin")?, Precision::Int8)?;
+    /// assert_eq!(model.precision(), Precision::Int8);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn precision(&self) -> Precision {
         self.precision
     }
@@ -475,6 +585,16 @@ impl Fargan {
     ///
     /// `first` is the frame that will be spoken first; pass it to
     /// [`speak`](Self::speak) again.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ndarray::hpc::audio::fargan::{Fargan, Precision, FEATURES};
+    ///
+    /// let model = Fargan::from_opus(&std::fs::read("weights_blob.bin")?, Precision::Int8)?;
+    /// let voice = model.voice(&[0.0; FEATURES])?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn voice(&self, first: &[f32; FEATURES]) -> Result<Voice, FarganError> {
         let (features, period) = self.prepare(first)?;
         let mut v = Voice {
@@ -505,6 +625,19 @@ impl Fargan {
     ///
     /// Samples are nominally within ±1 but not clipped. On an error neither the voice
     /// nor `pcm` changes.
+    ///
+    /// # Example
+    ///
+    /// ```no_run
+    /// use ndarray::hpc::audio::fargan::{Fargan, Precision, FEATURES, FRAME};
+    ///
+    /// let model = Fargan::from_opus(&std::fs::read("weights_blob.bin")?, Precision::Int8)?;
+    /// let frame = [0.0; FEATURES];
+    /// let mut voice = model.voice(&frame)?;
+    /// let mut pcm = [0.0; FRAME];
+    /// model.speak(&mut voice, &frame, &mut pcm)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn speak(
         &self, voice: &mut Voice, features: &[f32; FEATURES], pcm: &mut [f32; FRAME],
     ) -> Result<(), FarganError> {

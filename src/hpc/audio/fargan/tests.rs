@@ -122,6 +122,9 @@ fn sound(model: &Fargan, features: &[[f32; FEATURES]]) -> Vec<f32> {
 }
 
 fn worst(a: &[f32], b: &[f32]) -> f32 {
+    // `f32::max` would skip a NaN
+    assert!(a.iter().chain(b).all(|x| x.is_finite()));
+    assert_eq!(a.len(), b.len());
     a.iter()
         .zip(b)
         .map(|(a, b)| (a - b).abs())
