@@ -1,0 +1,620 @@
+//! The instrument: one bowed string, a wooden body, two f-holes.
+//!
+//! Travelling waves on a string at 192 kHz, exact stick/slip friction with
+//! elastic hair, and a bank of body resonances coupled both ways at the bridge.
+//! Output is stereo at 48 kHz.
+
+use super::preset_modes::{ModeRow, GOLDEN_MODES};
+use super::rng::Rng;
+use crate::simd::F64x8;
+
+/// Output sample rate in Hz.
+pub const SAMPLE_RATE: u32 = 48_000;
+/// Output samples per control frame (1 ms).
+pub const FRAME: usize = 48;
+
+const OVERSAMPLE: usize = 4;
+const FS: f64 = 192_000.0;
+const DT: f64 = 1.0 / FS;
+const DELAY: usize = 8192;
+/// Inner steps between two updates of the slow quantities (12 kHz).
+const SLOW: usize = 16;
+
+/// What the player does at one instant. One frame is sent per millisecond.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BowFrame {
+    /// Stopped pitch of the string in Hz.
+    pub pitch_hz: f32,
+    /// Bow speed in m/s. The sign is the bow direction.
+    pub speed: f32,
+    /// Force of the hair on the string in N. Zero lifts the bow.
+    pub force: f32,
+    /// Contact point as a fraction of the string length, measured from the bridge.
+    pub contact: f32,
+    /// How heavy the string feels to the bow: its wave impedance in kg/s, about
+    /// 0.37 for a G string down to 0.20 for an E string.
+    pub string: f32,
+}
+
+impl BowFrame {
+    /// A resting bow, lifted off the string.
+    pub fn rest(pitch_hz: f32) -> Self {
+        BowFrame {
+            pitch_hz,
+            speed: 0.0,
+            force: 0.0,
+            contact: 0.145,
+            string: 0.37,
+        }
+    }
+
+    fn sane(self) -> [f64; 5] {
+        let ok = |v: f32, lo: f32, hi: f32, or: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi) as f64
+            } else {
+                or as f64
+            }
+        };
+        [
+            ok(self.pitch_hz, 60.0, 3500.0, 440.0),
+            ok(self.speed, -3.0, 3.0, 0.0),
+            ok(self.force, 0.0, 12.0, 0.0),
+            ok(self.contact, 0.05, 0.30, 0.145),
+            ok(self.string, 0.1, 0.8, 0.37),
+        ]
+    }
+}
+
+/// How the body resonances turn against each other over time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotation {
+    /// The body stands still.
+    Still,
+    /// Every resonance turns at its own rate; rates and phases are spaced by the
+    /// golden ratio, so no two resonances ever lock.
+    Golden,
+    /// Rates in 1:2:4:8 ratios. The pattern repeats exactly; kept as the control
+    /// condition for listening tests.
+    Locked,
+}
+
+/// Everything that makes this violin sound like itself.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{Rotation, ViolinPreset};
+///
+/// let mut preset = ViolinPreset::golden();
+/// assert_eq!(preset.rotation, Rotation::Golden);
+/// preset.rotation = Rotation::Locked; // the control version
+/// ```
+#[derive(Clone, Debug)]
+pub struct ViolinPreset {
+    /// Body resonances, sorted by frequency.
+    pub modes: Vec<ModeRow>,
+    /// Rosin grain: how much grip varies along the hair.
+    pub grain: f64,
+    /// Roughness of the hair scales, as a fraction of the bow speed.
+    pub hair: f64,
+    /// Grain that remains once the string swings freely (0..1).
+    pub grain_floor: f64,
+    /// Audible rubbing of the hair, sent straight to the body.
+    pub rub: f64,
+    /// Strength of the air moving through the f-holes (0 closes the box).
+    pub f_holes: f64,
+    /// Strength of the four open strings ringing along.
+    pub open_strings: f64,
+    /// Movement of the body resonances.
+    pub rotation: Rotation,
+    /// Depth of that movement (0..1).
+    pub rotation_depth: f64,
+    /// Final gain.
+    pub gain: f64,
+}
+
+impl ViolinPreset {
+    /// The approved preset: warm body, open f-holes, no wall echo, golden rotation.
+    pub fn golden() -> Self {
+        ViolinPreset {
+            modes: GOLDEN_MODES.to_vec(),
+            grain: 0.10,
+            hair: 0.05,
+            grain_floor: 0.25,
+            rub: 0.02728,
+            f_holes: 1.0,
+            open_strings: 0.75,
+            rotation: Rotation::Golden,
+            rotation_depth: 0.28,
+            gain: 9.0,
+        }
+    }
+
+    /// The same violin with more (above 1) or less (below 1) rosin on the hair:
+    /// grain, scales and audible rubbing together.
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::ViolinPreset;
+    ///
+    /// let smooth = ViolinPreset::golden().with_rosin(0.82);
+    /// assert!(smooth.rub < ViolinPreset::golden().rub);
+    /// ```
+    pub fn with_rosin(mut self, amount: f64) -> Self {
+        let amount = amount.max(0.0);
+        self.grain *= amount;
+        self.hair *= amount;
+        self.rub *= amount;
+        self
+    }
+
+    /// The same violin with its resonances turning in lockstep.
+    pub fn locked() -> Self {
+        ViolinPreset {
+            rotation: Rotation::Locked,
+            ..Self::golden()
+        }
+    }
+}
+
+impl Default for ViolinPreset {
+    fn default() -> Self {
+        Self::golden()
+    }
+}
+
+/// Eight body resonances side by side.
+#[derive(Clone)]
+struct Lanes {
+    b0: [f64; 8],
+    a1: [f64; 8],
+    a2: [f64; 8],
+    // string -> body, and hair noise -> body
+    s1: [f64; 8],
+    s2: [f64; 8],
+    t1: [f64; 8],
+    t2: [f64; 8],
+    // last two outputs, for the quarter-turn partner of each resonance
+    y1: [f64; 8],
+    y2: [f64; 8],
+    // output gains per ear: in phase and a quarter turn later
+    lp: [f64; 8],
+    lq: [f64; 8],
+    rp: [f64; 8],
+    rq: [f64; 8],
+    rad: [f64; 8],
+    quad: [f64; 8],
+    depth: [f64; 8],
+    cos: [f64; 8],
+    sin: [f64; 8],
+    dcos: [f64; 8],
+    dsin: [f64; 8],
+}
+
+const ZERO8: [f64; 8] = [0.0; 8];
+const PHI: f64 = 1.618_033_988_749_895;
+
+impl Lanes {
+    fn turn(&mut self, ear_cos: f64, ear_sin: f64) {
+        let v = F64x8::from_array;
+        let (c, s) = (v(self.cos), v(self.sin));
+        let (dc, ds) = (v(self.dcos), v(self.dsin));
+        let (nc, ns) = (c * dc - s * ds, s * dc + c * ds);
+        self.cos = nc.to_array();
+        self.sin = ns.to_array();
+        let (one, rad, dep, quad) = (F64x8::splat(1.0), v(self.rad), v(self.depth), v(self.quad));
+        self.lp = (rad * (one + dep * nc)).to_array();
+        self.lq = (rad * dep * ns * quad).to_array();
+        // the other ear stands elsewhere: same turn, a little ahead
+        let (ec, es) = (F64x8::splat(ear_cos), F64x8::splat(ear_sin));
+        let (rc, rs) = (nc * ec - ns * es, ns * ec + nc * es);
+        self.rp = (rad * (one + dep * rc)).to_array();
+        self.rq = (rad * dep * rs * quad).to_array();
+    }
+}
+
+/// Second-order filter section, transposed direct form II.
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
+    s: [f64; 2],
+}
+
+impl Biquad {
+    fn band(f: f64, q: f64, gain: f64) -> Self {
+        let w = 2.0 * core::f64::consts::PI * f / SAMPLE_RATE as f64;
+        let al = w.sin() / (2.0 * q);
+        let n = 1.0 + al;
+        Biquad {
+            b: [gain * al / n, 0.0, -gain * al / n],
+            a: [-2.0 * w.cos() / n, (1.0 - al) / n],
+            s: [0.0; 2],
+        }
+    }
+
+    fn low(f: f64, q: f64, gain: f64) -> Self {
+        let w = 2.0 * core::f64::consts::PI * f / SAMPLE_RATE as f64;
+        let (al, c) = (w.sin() / (2.0 * q), w.cos());
+        let n = 1.0 + al;
+        let g = gain * (1.0 - c) / n;
+        Biquad {
+            b: [g / 2.0, g, g / 2.0],
+            a: [-2.0 * c / n, (1.0 - al) / n],
+            s: [0.0; 2],
+        }
+    }
+
+    #[inline]
+    fn run(&mut self, x: f64) -> f64 {
+        let y = self.b[0] * x + self.s[0];
+        self.s[0] = self.b[1] * x - self.a[0] * y + self.s[1];
+        self.s[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+
+/// One open string answering through the bridge.
+#[derive(Clone)]
+struct OpenString {
+    line: Vec<f64>,
+    at: usize,
+    len: usize,
+    frac: f64,
+    loss: f64,
+}
+
+impl OpenString {
+    fn new(f: f64) -> Self {
+        let d = SAMPLE_RATE as f64 / f - 0.5;
+        let len = d as usize;
+        OpenString {
+            line: vec![0.0; len + 3],
+            at: 0,
+            len,
+            frac: d - len as f64,
+            loss: 10f64.powf(-3.0 / (f * 1.6)),
+        }
+    }
+
+    #[inline]
+    fn run(&mut self, x: f64) -> f64 {
+        let n = self.line.len();
+        let back = |k: usize| self.line[(self.at + n - k) % n];
+        let fed = (1.0 - self.frac) * back(self.len) + back(self.len + 1) + self.frac * back(self.len + 2);
+        let y = (1.0 - self.loss) * x + 0.5 * self.loss * fed;
+        self.line[self.at] = y;
+        self.at = (self.at + 1) % n;
+        y
+    }
+}
+
+/// One ear's path: f-holes and open strings.
+#[derive(Clone)]
+struct EarPath {
+    air: [Biquad; 7],
+    strings: [OpenString; 4],
+    last_hole: [f64; 11],
+}
+
+impl EarPath {
+    fn new() -> Self {
+        EarPath {
+            // below its breathing note the box lets air slip out in step with the
+            // wood; above, the standing waves of the enclosed air leak through
+            air: [
+                Biquad::low(273.0, 6.0, -0.13),
+                Biquad::band(468.0, 16.0, 0.30),
+                Biquad::band(1035.0, 14.0, 1.0),
+                Biquad::band(1290.0, 14.0, 0.95),
+                Biquad::band(1610.0, 14.0, 0.75),
+                Biquad::band(1890.0, 14.0, 0.65),
+                Biquad::band(2450.0, 5.0, 0.55),
+            ],
+            strings: [196.0, 293.66, 440.0, 659.26].map(OpenString::new),
+            last_hole: [0.0; 11],
+        }
+    }
+
+    #[inline]
+    fn run(&mut self, x: f64, holes: f64, open: f64, far: bool) -> f64 {
+        let h: f64 = holes * self.air.iter_mut().map(|b| b.run(x)).sum::<f64>();
+        let y = x + h;
+        let ring: f64 = self.strings.iter_mut().map(|s| s.run(y)).sum();
+        self.last_hole.rotate_right(1);
+        self.last_hole[0] = h;
+        // the two holes lie 9 cm apart: 0.19 ms between them, heard by the far ear only
+        let side = if far {
+            let late = 0.88 * self.last_hole[9] + 0.12 * self.last_hole[10];
+            0.5 * (late - h)
+        } else {
+            0.0
+        };
+        y + open * ring + side
+    }
+}
+
+/// A violin that turns bow frames into sound, one millisecond at a time.
+///
+/// # Example
+///
+/// ```
+/// use ndarray::hpc::audio::bowed::{BowFrame, ViolinPreset, Violin, FRAME};
+///
+/// let mut violin = Violin::new(&ViolinPreset::golden(), 7);
+/// let mut out = [[0.0f32; 2]; FRAME];
+/// for ms in 0..200 {
+///     let ease = (ms as f32 / 30.0).min(1.0);
+///     violin.render(BowFrame { pitch_hz: 440.0, speed: 0.45 * ease, force: ease, contact: 0.145, string: 0.37 }, &mut out);
+/// }
+/// assert!(out.iter().any(|s| s[0].abs() > 1e-3));
+/// ```
+#[derive(Clone)]
+pub struct Violin {
+    preset: ViolinPreset,
+    lanes: Vec<Lanes>,
+    b0_sum: f64,
+    held: f64,
+    left: Vec<f64>,
+    right: Vec<f64>,
+    at: usize,
+    bridge_lp: f64,
+    nut_lp: f64,
+    heat: f64,
+    stretch: f64,
+    sticking: bool,
+    rough: f64,
+    rosin: f64,
+    grit: f64,
+    rub: f64,
+    now: [f64; 5],
+    started: bool,
+    rng: Rng,
+    ears: [EarPath; 2],
+    slips: u64,
+}
+
+impl Violin {
+    /// Build the instrument. The seed fixes the hair's grain.
+    pub fn new(preset: &ViolinPreset, seed: u64) -> Self {
+        let mut lanes = Vec::with_capacity(preset.modes.len().div_ceil(8));
+        let mut b0_sum = 0.0;
+        for (block, rows) in preset.modes.chunks(8).enumerate() {
+            let mut l = Lanes {
+                b0: ZERO8,
+                a1: ZERO8,
+                a2: ZERO8,
+                s1: ZERO8,
+                s2: ZERO8,
+                t1: ZERO8,
+                t2: ZERO8,
+                y1: ZERO8,
+                y2: ZERO8,
+                lp: ZERO8,
+                lq: ZERO8,
+                rp: ZERO8,
+                rq: ZERO8,
+                rad: ZERO8,
+                quad: ZERO8,
+                depth: ZERO8,
+                cos: [1.0; 8],
+                sin: ZERO8,
+                dcos: [1.0; 8],
+                dsin: ZERO8,
+            };
+            for (k, &[f, q, y, rad]) in rows.iter().enumerate() {
+                let w = 2.0 * core::f64::consts::PI * f / FS;
+                let al = w.sin() / (2.0 * q);
+                l.b0[k] = y * al / (1.0 + al);
+                l.a1[k] = -2.0 * w.cos() / (1.0 + al);
+                l.a2[k] = (1.0 - al) / (1.0 + al);
+                l.rad[k] = rad;
+                l.quad[k] = 1.0 / (2.0 * w.sin());
+                b0_sum += l.b0[k];
+                let j = (block * 8 + k) as f64;
+                let (rate, phase, depth) = match preset.rotation {
+                    Rotation::Still => (0.0, 0.0, 0.0),
+                    Rotation::Golden => {
+                        let g = (j * PHI).fract();
+                        (0.25 * PHI.powf(4.5 * g), g, preset.rotation_depth)
+                    }
+                    Rotation::Locked => (0.25 * 2f64.powf(j % 4.0), (j % 4.0) / 4.0, preset.rotation_depth),
+                };
+                l.depth[k] = if f < 350.0 { 0.4 * depth } else { depth };
+                let (ph, step) =
+                    (2.0 * core::f64::consts::PI * phase, 2.0 * core::f64::consts::PI * rate * SLOW as f64 / FS);
+                l.cos[k] = ph.cos();
+                l.sin[k] = ph.sin();
+                l.dcos[k] = step.cos();
+                l.dsin[k] = step.sin();
+            }
+            lanes.push(l);
+        }
+        Violin {
+            preset: preset.clone(),
+            lanes,
+            b0_sum,
+            held: 0.0,
+            left: vec![0.0; DELAY],
+            right: vec![0.0; DELAY],
+            at: 0,
+            bridge_lp: 0.0,
+            nut_lp: 0.0,
+            heat: 0.0,
+            stretch: 0.0,
+            sticking: false,
+            rough: 0.0,
+            rosin: 0.0,
+            grit: 0.0,
+            rub: 0.0,
+            now: BowFrame::rest(440.0).sane(),
+            started: false,
+            rng: Rng::new(seed),
+            ears: [EarPath::new(), EarPath::new()],
+            slips: 0,
+        }
+    }
+
+    /// How often the string has slipped under the hair so far. One slip per
+    /// period of the note is the normal motion of a bowed string.
+    pub fn slips(&self) -> u64 {
+        self.slips
+    }
+
+    #[inline]
+    fn read(line: &[f64], at: usize, d: f64) -> f64 {
+        let i = d as usize;
+        let u = d - i as f64;
+        let g = |k: usize| line[at.wrapping_sub(k) & (DELAY - 1)];
+        g(i) * (1.0 + u) * (1.0 - u) * (2.0 - u) / 2.0 + g(i + 1) * u * (1.0 + u) * (2.0 - u) / 2.0
+            - g(i.wrapping_sub(1)) * u * (1.0 - u) * (2.0 - u) / 6.0
+            - g(i + 2) * u * (1.0 + u) * (1.0 - u) / 6.0
+    }
+
+    /// Move the bow to `next` over one millisecond and write 48 stereo samples.
+    pub fn render(&mut self, next: BowFrame, out: &mut [[f32; 2]; FRAME]) {
+        const KS: f64 = 40_000.0; // stiffness of the hair, N/m
+        const CS: f64 = 4.0; // damping of the hair, N s/m
+        /// Force per bow speed of an ordinary stroke; above it the hair bites.
+        const EASY: f64 = 0.676_53;
+        let to = next.sane();
+        if !self.started {
+            self.now = [to[0], 0.0, 0.0, to[3], to[4]];
+            self.started = true;
+        }
+        let from = self.now;
+        self.now = to;
+        let p = &self.preset;
+        let steps = FRAME * OVERSAMPLE;
+        let (mut af, mut ag, mut nf, mut ng) = (0.0, 0.0, 0.0, 0.0);
+        let (ear_sin, ear_cos) = (2.0 * core::f64::consts::PI * 0.35 / (PHI * PHI)).sin_cos();
+        let mut acc = [0.0f64; 2];
+        for k in 0..steps {
+            let u = k as f64 / steps as f64;
+            let mix = |i: usize| from[i] * (1.0 - u) + to[i] * u;
+            let (f0, mut v, mut n0, beta) = (mix(0), mix(1), mix(2), mix(3));
+            let z = mix(4);
+            let zz = 2.0 * z;
+            let av = v.abs();
+            if k % SLOW == 0 {
+                // hair scales every 60 um, rosin grains every 0.4 mm: both pass by with the bow
+                let tau = 2.0 * core::f64::consts::PI * DT;
+                af = 1.0 - (-tau * (av / 60e-6).clamp(150.0, 14_000.0)).exp();
+                ag = 1.0 - (-tau * (av / 4e-4).clamp(25.0, 3_000.0)).exp();
+                nf = ((2.0 - af) / af).sqrt();
+                ng = ((2.0 - ag) / ag).sqrt();
+                for l in &mut self.lanes {
+                    l.turn(ear_cos, ear_sin);
+                }
+            }
+            // waves arriving at the bow, and the bridge with the whole body behind it
+            // 3.8 samples are lost at both ends of the string
+            let total = FS / f0 - 3.8;
+            let from_bridge = Self::read(&self.left, self.at, beta * total);
+            let from_nut = Self::read(&self.right, self.at, (1.0 - beta) * total);
+            let vb = (self.held + self.b0_sum * z * 2.0 * from_bridge) / (1.0 + self.b0_sum * z);
+            let push = z * (2.0 * from_bridge - vb);
+            let (fp, fr) = (F64x8::splat(push), F64x8::splat(self.rub));
+            let mut held = F64x8::splat(0.0);
+            let (mut l_out, mut r_out) = (F64x8::splat(0.0), F64x8::splat(0.0));
+            for l in &mut self.lanes {
+                let w = F64x8::from_array;
+                let (b0, a1, a2) = (w(l.b0), w(l.a1), w(l.a2));
+                let (df, dr) = (b0 * fp, b0 * fr);
+                let y = df + w(l.s1);
+                let s1 = w(l.s2) - a1 * y;
+                l.s2 = (F64x8::splat(0.0) - df - a2 * y).to_array();
+                l.s1 = s1.to_array();
+                held = held + s1;
+                let r = dr + w(l.t1);
+                l.t1 = (w(l.t2) - a1 * r).to_array();
+                l.t2 = (F64x8::splat(0.0) - dr - a2 * r).to_array();
+                let all = y + r;
+                let (mid, quarter) = (w(l.y1), all - w(l.y2));
+                l_out = l_out + w(l.lp) * mid + w(l.lq) * quarter;
+                r_out = r_out + w(l.rp) * mid + w(l.rq) * quarter;
+                l.y2 = l.y1;
+                l.y1 = all.to_array();
+            }
+            self.held = held.reduce_sum();
+            acc[0] += l_out.reduce_sum();
+            acc[1] += r_out.reduce_sum();
+            // losses at both ends
+            self.bridge_lp += 0.45 * ((vb - from_bridge) - self.bridge_lp);
+            self.nut_lp += 0.62 * (-from_nut - self.nut_lp);
+            let (back_b, back_n) = (0.9985 * 0.994 * self.bridge_lp, 0.9975 * self.nut_lp);
+            let vh = back_b + back_n;
+            // the hair under the string right now
+            let (e1, e2) = self.rng.normal_pair();
+            self.rough += af * (e1 - self.rough);
+            self.rosin += ag * (e2 - self.rosin);
+            let (scale, grain) = (self.rough * nf, self.rosin * ng);
+            let bite = n0 / (av / 0.46 + 0.05);
+            let bite = p.grain_floor + (1.0 - p.grain_floor) * ((bite / EASY - 1.35) / 1.2).clamp(0.0, 1.0);
+            self.grit += (p.grain * bite - self.grit) * 2e-4;
+            v *= 1.0 + p.hair * bite * scale;
+            n0 *= (1.0 + 0.35 * self.grit * grain).max(0.3);
+            let mix_noise = 0.75 * scale + 0.65 * grain;
+            let still =
+                0.8 * (1.0 - 0.18 * self.heat) * (1.0 + 0.30 * self.grit * (0.6 * scale + 0.8 * grain)).max(0.4);
+            let moving = 0.28 * (1.0 + self.grit * mix_noise).max(0.15);
+            let v0 = 0.10 * (1.0 + 0.5 * self.heat);
+            let mut force = 0.0;
+            if n0 > 1e-4 {
+                let gap = v - vh;
+                let grip = (KS * (self.stretch + DT * gap) + CS * gap) / (1.0 + (KS * DT + CS) / zz);
+                let (sg, x) = (if gap > 0.0 { 1.0 } else { -1.0 }, gap.abs());
+                let b = v0 - x + moving * n0 / zz;
+                let c = -x * v0 + still * n0 * v0 / zz;
+                let disc = b * b - 4.0 * c;
+                if grip.abs() <= still * n0 {
+                    // once slipping, the string keeps slipping as long as it can
+                    let slide = if !self.sticking && disc > 0.0 {
+                        (-b + disc.sqrt()) / 2.0
+                    } else {
+                        0.0
+                    };
+                    if slide > 1e-9 {
+                        force = sg * (x - slide) * zz;
+                    } else {
+                        force = grip;
+                        self.sticking = true;
+                    }
+                } else {
+                    let slide = if disc > 0.0 {
+                        ((-b + disc.sqrt()) / 2.0).max(0.0)
+                    } else {
+                        x
+                    };
+                    force = sg * (x - slide) * zz;
+                    self.slips += self.sticking as u64;
+                    self.sticking = false;
+                }
+                let slip = v - (vh + force / zz);
+                self.heat += ((8.0 * force.abs() * slip.abs()).min(1.0) - self.heat) / (FS * 0.004);
+                if self.sticking {
+                    self.stretch += DT * slip;
+                } else {
+                    self.stretch = force / KS;
+                }
+            } else {
+                self.stretch = 0.0;
+                self.sticking = false;
+            }
+            // the scales cannot stand up any further than they do at about 0.7 N
+            self.rub = p.rub * n0.min(0.7) * scale * (v - (vh + force / zz)).abs() / (v.abs() + 0.02);
+            let dv = force / zz;
+            self.at = (self.at + 1) & (DELAY - 1);
+            self.left[self.at] = back_n + dv;
+            self.right[self.at] = back_b + dv;
+            if k % OVERSAMPLE == OVERSAMPLE - 1 {
+                let i = k / OVERSAMPLE;
+                for (ear, path) in self.ears.iter_mut().enumerate() {
+                    let y = path.run(acc[ear] / OVERSAMPLE as f64, p.f_holes, p.open_strings, ear == 1);
+                    out[i][ear] = (p.gain * y) as f32;
+                }
+                acc = [0.0; 2];
+            }
+        }
+    }
+}
