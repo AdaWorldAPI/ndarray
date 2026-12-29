@@ -1,3 +1,13 @@
+## 2026-12-29 — FEAT: `hpc::audio::fargan`, Opus's neural speech renderer (branch claude/fargan)
+
+Twenty features per 10 ms in, 16 kHz speech out. Reads Opus's weight file; the weights are not in the repository.
+- Against Opus 02ba31e (AVX2, approximate reciprocal replaced by a division), each frame started from Opus's state: 8 bits 46.5 and 45.6 dB, 3,565 of 3,602 frames equal within 1e-6; 32 bits 66.6 and 67.0 dB. Against Opus as shipped 25.6 dB; its own scalar and AVX2 paths differ by 27.3 dB.
+- 92 to 109 us per 10 ms frame on an AVX-512 host, one thread (Opus 54 on the same host), no allocation. Arm (emulated) and wasm differ from x86 by at most 8e-8 with 8-bit weights.
+- Default pitch limit of 252 samples: lowered voices rang in 41 of 240 cases with Opus's range, in 0 with the limit.
+- Unit tests use drawn weights within +-64 (Opus's AVX2 path adds pairs of products in 16 bits) and a fixture that Opus's C code made from them.
+- Left out: a Codec9 path. It was as accurate as 8 bits and took twice the time (EXO-677).
+- OPEN: `matmul_vec` for the four small `f32` layers rounds in another order than Opus; probably why 1 % of the frames differ (not isolated).
+
 ## 2026-12-29 — FEAT: `Blocks4`, products with 4-bit weights read in place
 
 Branch `claude/awesome-planck-vmbcp5`. For ONNX `MatMulNBits` (lance-graph-onnx re-exports it).
