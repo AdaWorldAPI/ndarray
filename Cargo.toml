@@ -43,6 +43,10 @@ bench = false
 test = true
 
 [[example]]
+name = "blocks4_bench"
+required-features = ["std"]
+
+[[example]]
 name = "bowed_violin"
 required-features = ["std"]
 
