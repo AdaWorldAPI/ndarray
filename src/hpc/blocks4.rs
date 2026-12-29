@@ -332,7 +332,8 @@ fn product<O: Operand>(a: ArrayView2<'_, f32>, w: &Blocks4<'_>, mut out: ArrayVi
     let (m, k) = a.dim();
     assert_eq!(k, w.cols, "a has {k} columns, the weights {}", w.cols);
     assert_eq!(out.dim(), (m, w.rows), "out has the wrong shape");
-    assert_eq!(w.row_codes % w.block, 0, "the rows of the weights are not padded");
+    let padded = w.row_codes.is_multiple_of(w.block) && (w.zeros.is_none() || w.row_zeros.is_multiple_of(2));
+    assert!(padded, "the rows of the weights are not padded");
     if m == 0 || k == 0 || w.rows == 0 {
         out.fill(0.0);
         return;
@@ -382,7 +383,8 @@ fn product<O: Operand>(a: ArrayView2<'_, f32>, w: &Blocks4<'_>, mut out: ArrayVi
 ///
 /// # Panics
 ///
-/// Panics if the shapes do not fit or `w` is not [`Blocks4::padded`].
+/// Panics if the shapes do not fit or `w` is not laid out as by
+/// [`Blocks4::padded`].
 ///
 /// ```
 /// use ndarray::{arr2, Array2};
@@ -406,7 +408,8 @@ pub fn matmul_blocks4_f32(a: ArrayView2<'_, f32>, w: &Blocks4<'_>, out: ArrayVie
 ///
 /// # Panics
 ///
-/// Panics if the shapes do not fit or `w` is not [`Blocks4::padded`].
+/// Panics if the shapes do not fit or `w` is not laid out as by
+/// [`Blocks4::padded`].
 ///
 /// ```
 /// use ndarray::{arr2, Array2};
@@ -545,6 +548,27 @@ mod tests {
         let w = weights(2, 20, 2, 2);
         let b = Blocks4::packed(2, 20, 16, &w.codes, &w.scales, None).unwrap();
         matmul_blocks4_f32(Array2::zeros((1, 20)).view(), &b, Array2::zeros((1, 2)).view_mut());
+    }
+
+    /// Codes in place, but three zero points a row: the second row's start
+    /// within a byte.
+    #[test]
+    #[should_panic(expected = "not padded")]
+    fn a_product_wants_padded_zero_points() {
+        let w = weights(2, 48, 3, 3);
+        let b = Blocks4::packed(2, 48, 16, &w.codes, &w.scales, Some(&w.zeros)).unwrap();
+        matmul_blocks4_f32(Array2::zeros((1, 48)).view(), &b, Array2::zeros((1, 2)).view_mut());
+    }
+
+    /// Without zero points those rows are laid out alike.
+    #[test]
+    fn whole_blocks_without_zero_points_need_no_padding() {
+        let w = weights(2, 48, 3, 3);
+        let b = Blocks4::packed(2, 48, 16, &w.codes, &w.scales, None).unwrap();
+        let a = Array2::from_shape_fn((1, 48), |(_, k)| (k % 7) as f32);
+        let mut y = Array2::zeros((1, 2));
+        matmul_blocks4_f32(a.view(), &b, y.view_mut());
+        assert_eq!(y.mapv(f64::from), reference(&a, &b));
     }
 
     #[test]
