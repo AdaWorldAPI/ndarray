@@ -484,7 +484,11 @@ mod tests {
         for (r, mut row) in rows.rows_mut().into_iter().enumerate() {
             w.unpack_row(r, row.as_slice_mut().unwrap());
         }
-        a.mapv(f64::from).dot(&rows.t().mapv(f64::from))
+        // Not `dot`: these tests are also built with `blas` and no library.
+        Array2::from_shape_fn((a.nrows(), rows.nrows()), |(i, r)| {
+            let pairs = a.row(i).into_iter().zip(rows.row(r));
+            pairs.map(|(a, w)| f64::from(*a) * f64::from(*w)).sum()
+        })
     }
 
     /// Whole numbers and powers of two, so that every sum is exact.
