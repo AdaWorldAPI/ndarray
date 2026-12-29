@@ -132,6 +132,8 @@ pub mod styles;
 pub mod nars;
 #[allow(missing_docs)]
 pub mod blackboard;
+/// 4-bit weights in blocks, unpacked by row or multiplied in place.
+pub mod blocks4;
 pub mod bulk;
 /// Row gather from a table into a caller buffer (ONNX `Gather`, axis 0).
 pub mod gather;

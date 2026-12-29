@@ -40,7 +40,7 @@
 //! bijection (`not_nan_*_to_mask`, `nan_where_clear_*`, `presence_nan_mismatches_*`)
 //! against a bit-pattern NaN reference; `0x139xx`–`0x13Cxx` the SQL comparisons over
 //! a NULL=NaN lane and `mask_not_under` (SQL `NOT` under presence) against a
-//! bit-pattern ordering. `main.rs` (native / qemu) and
+//! bit-pattern ordering; `0x17xx` the products with 4-bit weights. `main.rs` (native / qemu) and
 //! `selfcheck()` (the wasm cdylib export, driven by `run.mjs`) both call
 //! [`run`].
 
@@ -67,7 +67,7 @@ use ndarray::simd::{
 };
 
 /// Number of check groups [`run`] executes (for the log line only).
-pub const CHECKS: usize = 28;
+pub const CHECKS: usize = 29;
 
 /// The wasm export: identical to [`run`], `extern "C"` so `run.mjs` can call it.
 #[no_mangle]
@@ -84,7 +84,7 @@ pub fn run() -> u32 {
         check_f64x8_compare, check_i8x16_u8x16_lanes, check_care_match16, check_narrow_ladder,
         check_mul_add_single_rounding, check_fixedpoint_requant, check_nan_presence_bijection,
         check_sql_null_predicates, check_lut9, check_lut_u8, check_position_folds, check_count_set_at,
-        check_ieee_bit_exact, check_widen_i8, check_unary_fn,
+        check_ieee_bit_exact, check_widen_i8, check_unary_fn, check_blocks4,
     ];
     for g in groups {
         if let Err(code) = g() {
@@ -3641,6 +3641,46 @@ pub fn unary_digest() -> u64 {
 fn check_unary_fn() -> Result<(), u32> {
     if unary_digest() != UNARY_GOLDEN {
         return Err(0xE00);
+    }
+    Ok(())
+}
+
+/// Digest of [`check_blocks4`]; the same on every realization.
+pub const BLOCKS4_GOLDEN: u64 = 0x4CF3_2B70_57AF_ED23;
+
+/// Both products with 4-bit weights, over every block size, columns that end
+/// within a lane, a block and 64 bytes of codes, and rows that fill a tile and
+/// do not. Each step is one IEEE operation in a fixed order.
+pub fn blocks4_digest() -> u64 {
+    use ndarray::simd::{matmul_blocks4_f32, matmul_blocks4_i8, Blocks4};
+    let mut rng = SplitMix64(0x4B17);
+    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
+    let n = 5;
+    for block in [16usize, 32, 64, 128, 256] {
+        for k in [1usize, 37, 128, 133, 300] {
+            let blocks = k.div_ceil(block);
+            let bytes = |rng: &mut SplitMix64, len: usize| (0..len).map(|_| rng.next() as u8).collect::<Vec<u8>>();
+            let codes = bytes(&mut rng, n * blocks * block / 2);
+            let zeros = bytes(&mut rng, n * blocks.div_ceil(2));
+            let real = |rng: &mut SplitMix64| rng.next() as i32 as f32 / 1e9;
+            let scales: Vec<f32> = (0..n * blocks).map(|_| real(&mut rng)).collect();
+            let a = ndarray::Array2::from_shape_simple_fn((10, k), || real(&mut rng));
+            for zeros in [Some(&zeros[..]), None] {
+                let w = Blocks4::padded(n, k, block, &codes, &scales, zeros).unwrap();
+                for product in [matmul_blocks4_f32, matmul_blocks4_i8] {
+                    let mut y = ndarray::Array2::zeros((10, n));
+                    product(a.view(), &w, y.view_mut());
+                    y.iter().for_each(|v: &f32| h.word(v.to_bits().into()));
+                }
+            }
+        }
+    }
+    h.0
+}
+
+fn check_blocks4() -> Result<(), u32> {
+    if blocks4_digest() != BLOCKS4_GOLDEN {
+        return Err(0x1700);
     }
     Ok(())
 }
