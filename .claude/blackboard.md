@@ -25,6 +25,21 @@ violin and only scratched.
   clean within 10 %, the rest mostly a few small extra slips. At 0.14 it was 17.
 - OPEN: body scaled by rule, not fitted to an instrument. `Player` and `Phrase` know only the violin.
 
+## 2027-01-01: the body of a bowed string in `F32x16`
+
+DECISION (operator: "It doesn't make sense to use F64 when you can't afford the cross product").
+Branch `claude/admiring-carson-q6gba7`, for strada-rs, whose page plays three strings in wasm.
+- The 131 resonances run in `F32x16` instead of `F64x8`. String, friction and filters stay `f64`.
+- A low resonance has coefficients close to -2 and 1, so their distances from -2 and 1 are
+  stored. Test: every resonance, struck once, stays within 1e-3 of its `f64` twin for 24,000 steps.
+- MEASURED, strada-web in node (wasm simd128, one thread), times real time: the last act 1.24 to
+  2.33, three strings 4.3 to 6.1. Output of 8 s at 196 Hz: difference 88 dB below the sound, same
+  number of slips (1,623).
+- Dead states are set to 0 every time the body turns: subnormals made a silent string many times slower.
+- Output is no longer bit for bit the one before.
+- REJECTED, calculated for a 270 Hz resonance: BF16 and 8-bit coefficients, 20 cents off and a
+  rounding error as loud as the sound.
+
 ## 2026-12-29 — FEAT: `Blocks4`, products with 4-bit weights read in place
 
 Branch `claude/awesome-planck-vmbcp5`. For ONNX `MatMulNBits` (lance-graph-onnx re-exports it).

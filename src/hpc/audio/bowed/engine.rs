@@ -6,7 +6,7 @@
 
 use super::preset_modes::{ModeRow, EARTHY_MODES, GOLDEN_MODES};
 use super::rng::Rng;
-use crate::simd::F64x8;
+use crate::simd::F32x16;
 
 /// Output sample rate in Hz.
 ///
@@ -347,50 +347,88 @@ impl Default for ViolinPreset {
     }
 }
 
-/// Eight body resonances side by side.
+/// Sixteen body resonances side by side, in single precision.
+///
+/// A low resonance nearly stands still from one sample to the next: its recursion has a first
+/// coefficient close to -2 and a second close to 1. `f32` would round away what tells it from
+/// one that never stops, so `near2` and `near1` hold the distance from -2 and from 1 instead.
 #[derive(Clone)]
 struct Lanes {
-    b0: [f64; 8],
-    a1: [f64; 8],
-    a2: [f64; 8],
+    b0: [f32; 16],
+    near2: [f32; 16],
+    near1: [f32; 16],
     // string -> body, and hair noise -> body
-    s1: [f64; 8],
-    s2: [f64; 8],
-    t1: [f64; 8],
-    t2: [f64; 8],
+    s1: [f32; 16],
+    s2: [f32; 16],
+    t1: [f32; 16],
+    t2: [f32; 16],
     // last two outputs, for the quarter-turn partner of each resonance
-    y1: [f64; 8],
-    y2: [f64; 8],
+    y1: [f32; 16],
+    y2: [f32; 16],
     // output gains per ear: in phase and a quarter turn later
-    lp: [f64; 8],
-    lq: [f64; 8],
-    rp: [f64; 8],
-    rq: [f64; 8],
-    rad: [f64; 8],
-    quad: [f64; 8],
-    depth: [f64; 8],
-    cos: [f64; 8],
-    sin: [f64; 8],
-    dcos: [f64; 8],
-    dsin: [f64; 8],
+    lp: [f32; 16],
+    lq: [f32; 16],
+    rp: [f32; 16],
+    rq: [f32; 16],
+    rad: [f32; 16],
+    quad: [f32; 16],
+    depth: [f32; 16],
+    cos: [f32; 16],
+    sin: [f32; 16],
+    dcos: [f32; 16],
+    dsin: [f32; 16],
 }
 
-const ZERO8: [f64; 8] = [0.0; 8];
+const ZERO16: [f32; 16] = [0.0; 16];
 const PHI: f64 = 1.618_033_988_749_895;
 
 impl Lanes {
-    fn turn(&mut self, ear_cos: f64, ear_sin: f64) {
-        let v = F64x8::from_array;
+    /// One step of all sixteen: what the bridge pushes and what the hair adds go in, what the
+    /// body will do next at the bridge and what leaves for the two ears come out.
+    #[inline(always)]
+    fn step(&mut self, push: F32x16, rub: F32x16) -> [F32x16; 3] {
+        let v = F32x16::from_array;
+        let (b0, near2, near1) = (v(self.b0), v(self.near2), v(self.near1));
+        let (df, dr) = (b0 * push, b0 * rub);
+        let y = df + v(self.s1);
+        let s1 = v(self.s2) + y + y - near2 * y;
+        self.s2 = (near1 * y - y - df).to_array();
+        self.s1 = s1.to_array();
+        let r = dr + v(self.t1);
+        self.t1 = (v(self.t2) + r + r - near2 * r).to_array();
+        self.t2 = (near1 * r - r - dr).to_array();
+        let all = y + r;
+        let (mid, quarter) = (v(self.y1), all - v(self.y2));
+        self.y2 = self.y1;
+        self.y1 = all.to_array();
+        [s1, v(self.lp) * mid + v(self.lq) * quarter, v(self.rp) * mid + v(self.rq) * quarter]
+    }
+
+    /// Set to zero what has died away. Below 1e-38 a processor takes many times as long for
+    /// every number, so a silent body would cost more than a sounding one.
+    fn settle(&mut self) {
+        let (zero, least) = (F32x16::splat(0.0), F32x16::splat(1e-22));
+        for state in [&mut self.s1, &mut self.s2, &mut self.t1, &mut self.t2, &mut self.y1, &mut self.y2] {
+            let v = F32x16::from_array(*state);
+            *state = v.abs().simd_lt(least).select(zero, v).to_array();
+        }
+    }
+
+    fn turn(&mut self, ear_cos: f32, ear_sin: f32) {
+        let v = F32x16::from_array;
         let (c, s) = (v(self.cos), v(self.sin));
         let (dc, ds) = (v(self.dcos), v(self.dsin));
         let (nc, ns) = (c * dc - s * ds, s * dc + c * ds);
+        // one step back to length 1, or rounding lets them drift off the circle
+        let size = F32x16::splat(1.5) - F32x16::splat(0.5) * (nc * nc + ns * ns);
+        let (nc, ns) = (nc * size, ns * size);
         self.cos = nc.to_array();
         self.sin = ns.to_array();
-        let (one, rad, dep, quad) = (F64x8::splat(1.0), v(self.rad), v(self.depth), v(self.quad));
+        let (one, rad, dep, quad) = (F32x16::splat(1.0), v(self.rad), v(self.depth), v(self.quad));
         self.lp = (rad * (one + dep * nc)).to_array();
         self.lq = (rad * dep * ns * quad).to_array();
         // the other ear stands elsewhere: same turn, a little ahead
-        let (ec, es) = (F64x8::splat(ear_cos), F64x8::splat(ear_sin));
+        let (ec, es) = (F32x16::splat(ear_cos), F32x16::splat(ear_sin));
         let (rc, rs) = (nc * ec - ns * es, ns * ec + nc * es);
         self.rp = (rad * (one + dep * rc)).to_array();
         self.rq = (rad * dep * rs * quad).to_array();
@@ -679,41 +717,43 @@ impl Violin {
     /// assert!(out.iter().flatten().all(|v| v.abs() < 1e-3));
     /// ```
     pub fn new(preset: &ViolinPreset, seed: u64) -> Self {
-        let mut lanes = Vec::with_capacity(preset.modes.len().div_ceil(8));
+        let mut lanes = Vec::with_capacity(preset.modes.len().div_ceil(16));
         let mut b0_sum = 0.0;
-        for (block, rows) in preset.modes.chunks(8).enumerate() {
+        for (block, rows) in preset.modes.chunks(16).enumerate() {
             let mut l = Lanes {
-                b0: ZERO8,
-                a1: ZERO8,
-                a2: ZERO8,
-                s1: ZERO8,
-                s2: ZERO8,
-                t1: ZERO8,
-                t2: ZERO8,
-                y1: ZERO8,
-                y2: ZERO8,
-                lp: ZERO8,
-                lq: ZERO8,
-                rp: ZERO8,
-                rq: ZERO8,
-                rad: ZERO8,
-                quad: ZERO8,
-                depth: ZERO8,
-                cos: [1.0; 8],
-                sin: ZERO8,
-                dcos: [1.0; 8],
-                dsin: ZERO8,
+                b0: ZERO16,
+                near2: ZERO16,
+                near1: ZERO16,
+                s1: ZERO16,
+                s2: ZERO16,
+                t1: ZERO16,
+                t2: ZERO16,
+                y1: ZERO16,
+                y2: ZERO16,
+                lp: ZERO16,
+                lq: ZERO16,
+                rp: ZERO16,
+                rq: ZERO16,
+                rad: ZERO16,
+                quad: ZERO16,
+                depth: ZERO16,
+                cos: [1.0; 16],
+                sin: ZERO16,
+                dcos: [1.0; 16],
+                dsin: ZERO16,
             };
             for (k, &[f, q, y, rad]) in rows.iter().enumerate() {
                 let w = 2.0 * core::f64::consts::PI * f / FS;
                 let al = w.sin() / (2.0 * q);
-                l.b0[k] = y * al / (1.0 + al);
-                l.a1[k] = -2.0 * w.cos() / (1.0 + al);
-                l.a2[k] = (1.0 - al) / (1.0 + al);
-                l.rad[k] = rad;
-                l.quad[k] = 1.0 / (2.0 * w.sin());
-                b0_sum += l.b0[k];
-                let j = (block * 8 + k) as f64;
+                let b0 = y * al / (1.0 + al);
+                l.b0[k] = b0 as f32;
+                // 1 - cos(w) written so that it loses no digits for a small w
+                l.near2[k] = (2.0 * (al + 2.0 * (0.5 * w).sin().powi(2)) / (1.0 + al)) as f32;
+                l.near1[k] = (2.0 * al / (1.0 + al)) as f32;
+                l.rad[k] = rad as f32;
+                l.quad[k] = (1.0 / (2.0 * w.sin())) as f32;
+                b0_sum += b0;
+                let j = (block * 16 + k) as f64;
                 let (rate, phase, depth) = match preset.rotation {
                     Rotation::Still => (0.0, 0.0, 0.0),
                     Rotation::Golden => {
@@ -722,13 +762,13 @@ impl Violin {
                     }
                     Rotation::Locked => (0.25 * 2f64.powf(j % 4.0), (j % 4.0) / 4.0, preset.rotation_depth),
                 };
-                l.depth[k] = if f < 350.0 { 0.4 * depth } else { depth };
+                l.depth[k] = if f < 350.0 { 0.4 * depth } else { depth } as f32;
                 let (ph, step) =
                     (2.0 * core::f64::consts::PI * phase, 2.0 * core::f64::consts::PI * rate * SLOW as f64 / FS);
-                l.cos[k] = ph.cos();
-                l.sin[k] = ph.sin();
-                l.dcos[k] = step.cos();
-                l.dsin[k] = step.sin();
+                l.cos[k] = ph.cos() as f32;
+                l.sin[k] = ph.sin() as f32;
+                l.dcos[k] = step.cos() as f32;
+                l.dsin[k] = step.sin() as f32;
             }
             lanes.push(l);
         }
@@ -853,7 +893,8 @@ impl Violin {
                 nf = ((2.0 - af) / af).sqrt();
                 ng = ((2.0 - ag) / ag).sqrt();
                 for l in &mut self.lanes {
-                    l.turn(ear_cos, ear_sin);
+                    l.settle();
+                    l.turn(ear_cos as f32, ear_sin as f32);
                 }
                 // the string under the bow is not open as well
                 for n in &mut self.neighbours {
@@ -881,31 +922,18 @@ impl Violin {
             let vb = (self.held + self.b0_sum * z * 2.0 * from_bridge + self.b0_sum * others)
                 / (1.0 + self.b0_sum * z + self.b0_sum * weight);
             let push = z * (2.0 * from_bridge - vb) + (others - weight * vb);
-            let (fp, fr) = (F64x8::splat(push), F64x8::splat(self.rub));
-            let mut held = F64x8::splat(0.0);
-            let (mut l_out, mut r_out) = (F64x8::splat(0.0), F64x8::splat(0.0));
+            let (fp, fr) = (F32x16::splat(push as f32), F32x16::splat(self.rub as f32));
+            let mut held = F32x16::splat(0.0);
+            let (mut l_out, mut r_out) = (F32x16::splat(0.0), F32x16::splat(0.0));
             for l in &mut self.lanes {
-                let w = F64x8::from_array;
-                let (b0, a1, a2) = (w(l.b0), w(l.a1), w(l.a2));
-                let (df, dr) = (b0 * fp, b0 * fr);
-                let y = df + w(l.s1);
-                let s1 = w(l.s2) - a1 * y;
-                l.s2 = (F64x8::splat(0.0) - df - a2 * y).to_array();
-                l.s1 = s1.to_array();
-                held = held + s1;
-                let r = dr + w(l.t1);
-                l.t1 = (w(l.t2) - a1 * r).to_array();
-                l.t2 = (F64x8::splat(0.0) - dr - a2 * r).to_array();
-                let all = y + r;
-                let (mid, quarter) = (w(l.y1), all - w(l.y2));
-                l_out = l_out + w(l.lp) * mid + w(l.lq) * quarter;
-                r_out = r_out + w(l.rp) * mid + w(l.rq) * quarter;
-                l.y2 = l.y1;
-                l.y1 = all.to_array();
+                let [next, left, right] = l.step(fp, fr);
+                held = held + next;
+                l_out = l_out + left;
+                r_out = r_out + right;
             }
-            self.held = held.reduce_sum();
-            acc[0] += l_out.reduce_sum();
-            acc[1] += r_out.reduce_sum();
+            self.held = f64::from(held.reduce_sum());
+            acc[0] += f64::from(l_out.reduce_sum());
+            acc[1] += f64::from(r_out.reduce_sum());
             // losses at both ends
             self.bridge_lp += bridge * ((vb - from_bridge) - self.bridge_lp);
             self.nut_lp += nut * (-from_nut - self.nut_lp);
@@ -991,5 +1019,50 @@ impl Violin {
                 acc = [0.0; 2];
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every resonance of the violin, struck once, against the same one in `f64`.
+    #[test]
+    fn single_precision_keeps_every_resonance_in_tune() {
+        let preset = ViolinPreset::golden();
+        let mut violin = Violin::new(&preset, 1);
+        let steps = 24_000;
+        let (mut off, mut all) = (vec![0.0f64; preset.modes.len()], vec![0.0f64; preset.modes.len()]);
+        let mut state = vec![[0.0f64; 2]; preset.modes.len()];
+        for i in 0..steps {
+            let x = if i == 0 { 1.0 } else { 0.0 };
+            for l in &mut violin.lanes {
+                l.step(F32x16::splat(x as f32), F32x16::splat(0.0));
+            }
+            for (k, (&[f, q, y, _], s)) in preset.modes.iter().zip(&mut state).enumerate() {
+                let w = 2.0 * core::f64::consts::PI * f / FS;
+                let al = w.sin() / (2.0 * q);
+                let b = y * al / (1.0 + al) * x;
+                let out = b + s[0];
+                *s = [s[1] + 2.0 * w.cos() / (1.0 + al) * out, -b - (1.0 - al) / (1.0 + al) * out];
+                off[k] += (out - f64::from(violin.lanes[k / 16].y1[k % 16])).powi(2);
+                all[k] += out * out;
+            }
+        }
+        for (k, (o, a)) in off.iter().zip(&all).enumerate() {
+            let share = (o / a).sqrt();
+            assert!(share < 1e-3, "{:.0} Hz differs by {share:.1e}", preset.modes[k][0]);
+        }
+    }
+
+    #[test]
+    fn what_has_died_away_is_zero_and_the_rest_stays() {
+        let mut violin = Violin::new(&ViolinPreset::golden(), 1);
+        let l = &mut violin.lanes[0];
+        l.s1 = [1e-30; 16];
+        l.t2 = [-1e-40; 16];
+        l.s2 = [-1e-9; 16];
+        l.settle();
+        assert_eq!((l.s1, l.t2, l.s2), ([0.0; 16], [0.0; 16], [-1e-9; 16]));
     }
 }
