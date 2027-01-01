@@ -499,3 +499,107 @@ fn a_phrase_without_length_keeps_finite_dynamics() {
         .shaped(Dynamic::PP, Dynamic::FF, 1.0);
     assert!(p.notes.iter().all(|n| n.dynamic.is_finite()));
 }
+
+#[test]
+fn a_cello_sings_on_its_four_strings() {
+    for (hz, string) in [(65.41f32, 1.1f32), (98.0, 0.9), (146.83, 0.7), (220.0, 0.55)] {
+        let (speed, contact) = (0.35, 0.13);
+        // the force at which the string slips once per period, and a little more
+        let force = 1.4 * 0.36 * (440.0 / hz).powf(0.3) * 2.0 * string * speed / (0.52 * contact);
+        let mut cello = Violin::new(
+            &ViolinPreset {
+                room: 0.0,
+                ..ViolinPreset::cello()
+            },
+            3,
+        );
+        let mut block = [[0.0f32; 2]; FRAME];
+        let mut sound = Vec::new();
+        let mut before = 0;
+        for ms in 0..1500 {
+            let ease = (ms as f32 / 40.0).min(1.0);
+            let bow = BowFrame {
+                pitch_hz: hz,
+                speed: speed * ease,
+                force: force * ease,
+                contact,
+                string,
+            };
+            cello.render(bow, &mut block);
+            if ms == 499 {
+                before = cello.slips();
+            }
+            if ms >= 500 {
+                sound.extend(block.iter().map(|s| f64::from(s[0])));
+            }
+        }
+        let slips = (cello.slips() - before) as f32 / hz;
+        assert!((slips - 1.0).abs() < 0.1, "{hz} Hz: {slips} slips a period");
+        // the third partial stands where it belongs and not a third of a tone beside it
+        let power = |cents: f64| {
+            let w = core::f64::consts::TAU * 3.0 * f64::from(hz) * 2f64.powf(cents / 1200.0) / SAMPLE_RATE as f64;
+            let n = sound.len() as f64;
+            let (c, s) = sound.iter().enumerate().fold((0.0, 0.0), |(c, s), (i, x)| {
+                let x = x * (core::f64::consts::PI * i as f64 / n).sin().powi(2);
+                (c + x * (w * i as f64).cos(), s + x * (w * i as f64).sin())
+            });
+            c * c + s * s
+        };
+        assert!(power(0.0) > 4.0 * power(35.0).max(power(-35.0)), "{hz} Hz is out of tune");
+    }
+}
+
+#[test]
+fn a_cello_is_deeper_than_a_violin() {
+    let (violin, cello) = (ViolinPreset::golden(), ViolinPreset::cello());
+    assert_eq!(violin.modes.len(), cello.modes.len());
+    assert!(cello.modes.is_sorted_by(|a, b| a[0] <= b[0]));
+    assert!((cello.modes[0][0] - 105.0).abs() < 1.0, "{}", cello.modes[0][0]);
+    assert!(cello
+        .tuning
+        .iter()
+        .zip(violin.tuning)
+        .all(|(c, v)| *c < v / 2.9));
+}
+
+#[test]
+fn a_cello_s_strings_feel_each_other() {
+    // how much is left 0.3 s after the bow, against the note itself, in dB
+    let left = |hz: f32, shared: bool| {
+        let mut preset = ViolinPreset {
+            room: 0.0,
+            ..ViolinPreset::cello()
+        };
+        if !shared {
+            preset.shared = [0.0; 4];
+        }
+        let mut cello = Violin::new(&preset, 3);
+        let mut block = [[0.0f32; 2]; FRAME];
+        let mut level = |from: usize, to: usize| {
+            let mut sum = 0.0;
+            for ms in from..to {
+                let ease = (ms as f32 / 40.0).min(1.0) * ((1000.0 - ms as f32) / 30.0).clamp(0.0, 1.0);
+                let (speed, force) = (0.35 * ease, 5.5 * ease);
+                cello.render(
+                    BowFrame {
+                        pitch_hz: hz,
+                        speed,
+                        force,
+                        contact: 0.13,
+                        string: 0.7,
+                    },
+                    &mut block,
+                );
+                sum += block.iter().map(|s| f64::from(s[0]).powi(2)).sum::<f64>();
+            }
+            sum / (to - from) as f64
+        };
+        level(0, 700);
+        let note = level(700, 900);
+        level(900, 1250);
+        10.0 * (level(1250, 1350) / note).log10()
+    };
+    // G3 is an octave above the open G and a partial of the open C; F sharp is neither
+    let (g, alone, f_sharp) = (left(196.0, true), left(196.0, false), left(185.0, true));
+    assert!(g > alone + 4.0 && g > f_sharp + 4.0, "G {g}, without the others {alone}, F sharp {f_sharp}");
+}

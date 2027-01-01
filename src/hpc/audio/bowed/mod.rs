@@ -20,6 +20,9 @@
 //! and follows a [`Phrase::shaped`] curve from pp to ff. [`Performance::slips`]
 //! tells them apart.
 //!
+//! [`ViolinPreset::cello`] is the same string and bow on a larger body. [`Player`] and
+//! [`Phrase`] were written for the violin; a cello is played with [`BowFrame`]s.
+//!
 //! Status: exploratory. The tone was tuned by a listener on a physical model, not
 //! fitted to a measured instrument, and one string sounds at a time: no double
 //! stops, no plucking.
