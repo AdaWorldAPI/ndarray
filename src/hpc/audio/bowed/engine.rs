@@ -58,7 +58,8 @@ pub struct BowFrame {
     /// Contact point as a fraction of the string length, measured from the bridge.
     pub contact: f32,
     /// How heavy the string feels to the bow: its wave impedance in kg/s, about
-    /// 0.37 for a G string down to 0.20 for an E string.
+    /// 0.37 for a violin's G string down to 0.20 for its E string, and about three
+    /// times that on a cello.
     pub string: f32,
 }
 
@@ -95,7 +96,7 @@ impl BowFrame {
             ok(self.speed, -3.0, 3.0, 0.0),
             ok(self.force, 0.0, 12.0, 0.0),
             ok(self.contact, 0.05, 0.30, 0.145),
-            ok(self.string, 0.1, 0.8, 0.37),
+            ok(self.string, 0.1, 2.0, 0.37),
         ]
     }
 }
@@ -122,7 +123,7 @@ pub enum Rotation {
     Locked,
 }
 
-/// Everything that makes this violin sound like itself.
+/// Everything that makes this violin, or its larger sibling, sound like itself.
 ///
 /// # Example
 ///
@@ -158,6 +159,20 @@ pub struct ViolinPreset {
     /// A breath of room behind the violin: 1 is a soft tail 20 dB below it that
     /// sets in after 25 ms, without wall echoes; 0 is dry.
     pub room: f64,
+    /// The four open strings in Hz, from the lowest.
+    pub tuning: [f64; 4],
+    /// How many times deeper the enclosed air sounds than a violin's.
+    pub size: f64,
+    /// How many times heavier the strings are than a violin's. Hair and rosin feel
+    /// the bow's force as a share of this.
+    pub weight: f64,
+    /// How many times more a string dulls at its two ends, each time a wave arrives.
+    pub dull: f64,
+    /// Weight of the four open strings in kg/s, where they hang on the same bridge as
+    /// the bowed one: each pushes the body, and the body moves them all. Zero leaves
+    /// them out. A violin has [`open_strings`](Self::open_strings) instead, which ring
+    /// along and do not act back.
+    pub shared: [f64; 4],
 }
 
 impl ViolinPreset {
@@ -184,6 +199,11 @@ impl ViolinPreset {
             rotation_depth: 0.28,
             gain: 9.0,
             room: 1.0,
+            tuning: [196.0, 293.66, 440.0, 659.26],
+            size: 1.0,
+            weight: 1.0,
+            dull: 1.0,
+            shared: [0.0; 4],
         }
     }
 
@@ -236,6 +256,53 @@ impl ViolinPreset {
         modes.sort_by(|a, b| a[0].total_cmp(&b[0]));
         ViolinPreset {
             modes,
+            ..Self::golden()
+        }
+    }
+
+    /// A cello: the golden body grown to its size, tuned C2 G2 D3 A3.
+    ///
+    /// Its lowest resonances lie 2.6 times deeper than the violin's, which puts the
+    /// breathing of the box near 105 Hz and the main wood between 160 and 230 Hz. A
+    /// cello is smaller than its pitch asks for, so the upper resonances move less, by
+    /// a factor of 1.6 at the top.
+    ///
+    /// Its strings are heavier and the bridge gives way more, so they feel each other:
+    /// a note that an open string knows swells and lives on after the stroke. Wound
+    /// strings dull faster; without that the C string slips several times a period.
+    /// Scaled by rule and by these tests, not fitted to an instrument.
+    ///
+    /// The bow needs a string weight between 0.55 (A) and 1.1 (C), see
+    /// [`BowFrame::string`], and about three times the force.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use ndarray::hpc::audio::bowed::{BowFrame, Violin, ViolinPreset, FRAME};
+    ///
+    /// let mut cello = Violin::new(&ViolinPreset::cello(), 1);
+    /// let mut out = [[0.0; 2]; FRAME];
+    /// let bow = BowFrame { speed: 0.3, force: 4.0, string: 1.1, ..BowFrame::rest(65.41) };
+    /// for _ in 0..300 {
+    ///     cello.render(bow, &mut out);
+    /// }
+    /// assert!(out.iter().any(|s| s[0].abs() > 1e-3));
+    /// ```
+    pub fn cello() -> Self {
+        const DEEPER: f64 = 2.6;
+        const WEIGHT: f64 = 2.7;
+        const GIVE: f64 = 1.3;
+        let lowest = GOLDEN_MODES[0][0];
+        let grown = |&[f, q, y, r]: &ModeRow| [f / (DEEPER * (lowest / f).powf(0.15)), q, GIVE * y, r];
+        ViolinPreset {
+            modes: GOLDEN_MODES.iter().map(grown).collect(),
+            tuning: [65.41, 98.0, 146.83, 220.0],
+            size: DEEPER,
+            weight: WEIGHT,
+            dull: 3.0,
+            shared: [1.1, 0.9, 0.7, 0.55],
+            open_strings: 0.0,
+            grain: 0.12,
             ..Self::golden()
         }
     }
@@ -406,30 +473,71 @@ impl OpenString {
     }
 }
 
+/// How far the two ends of the string, bridge and nut, follow a wave in one step.
+fn ends(dull: f64) -> (f64, f64) {
+    (0.45 / dull, 0.62 / dull)
+}
+
+/// Samples lost at both ends together.
+fn lost(dull: f64) -> f64 {
+    let late = |open: f64| (1.0 - open) / open;
+    let (bridge, nut) = ends(dull);
+    3.8 + (late(bridge) - late(0.45)) + (late(nut) - late(0.62))
+}
+
+/// A string nobody bows, hung on the same bridge as the bowed one.
+#[derive(Clone)]
+struct Neighbour {
+    z: f64,
+    line: Vec<f64>,
+    delay: f64,
+    ends: [f64; 2],
+    // 1 while it is free, going to 0 while it is the one under the bow
+    free: f64,
+}
+
+impl Neighbour {
+    /// What arrives at the bridge now.
+    #[inline]
+    fn arriving(&self, at: usize) -> f64 {
+        -self.free * Violin::read(&self.line, at, self.delay)
+    }
+
+    /// Send back what the bridge's movement `vb` makes of it.
+    #[inline]
+    fn leave(&mut self, at: usize, vb: f64, from: f64, open: [f64; 2]) {
+        self.ends[0] += open[0] * ((vb - from) - self.ends[0]);
+        self.ends[1] += open[1] * (self.ends[0] - self.ends[1]);
+        self.line[at] = 0.985 * self.ends[1];
+    }
+}
+
 /// One ear's path: f-holes and open strings.
 #[derive(Clone)]
 struct EarPath {
     air: [Biquad; 7],
     strings: [OpenString; 4],
-    last_hole: [f64; 11],
+    last_hole: Vec<f64>,
 }
 
 impl EarPath {
-    fn new() -> Self {
+    fn new(preset: &ViolinPreset) -> Self {
+        let deep = |f: f64| f / preset.size;
         EarPath {
             // below its breathing note the box lets air slip out in step with the
             // wood; above, the standing waves of the enclosed air leak through
             air: [
-                Biquad::low(273.0, 6.0, -0.13),
-                Biquad::band(468.0, 16.0, 0.30),
-                Biquad::band(1035.0, 14.0, 1.0),
-                Biquad::band(1290.0, 14.0, 0.95),
-                Biquad::band(1610.0, 14.0, 0.75),
-                Biquad::band(1890.0, 14.0, 0.65),
-                Biquad::band(2450.0, 5.0, 0.55),
+                Biquad::low(deep(273.0), 6.0, -0.13),
+                Biquad::band(deep(468.0), 16.0, 0.30),
+                Biquad::band(deep(1035.0), 14.0, 1.0),
+                Biquad::band(deep(1290.0), 14.0, 0.95),
+                Biquad::band(deep(1610.0), 14.0, 0.75),
+                Biquad::band(deep(1890.0), 14.0, 0.65),
+                Biquad::band(deep(2450.0), 5.0, 0.55),
             ],
-            strings: [196.0, 293.66, 440.0, 659.26].map(OpenString::new),
-            last_hole: [0.0; 11],
+            strings: preset.tuning.map(OpenString::new),
+            // the holes of a larger box lie further apart, though not by all of its size
+            last_hole: vec![0.0; (9.0 * preset.size.powf(0.6)).round() as usize + 2],
         }
     }
 
@@ -440,9 +548,10 @@ impl EarPath {
         let ring: f64 = self.strings.iter_mut().map(|s| s.run(y)).sum();
         self.last_hole.rotate_right(1);
         self.last_hole[0] = h;
-        // the two holes lie 9 cm apart: 0.19 ms between them, heard by the far ear only
+        // a violin's two holes lie 9 cm apart: 0.19 ms between them, heard by the far ear only
         let side = if far {
-            let late = 0.88 * self.last_hole[9] + 0.12 * self.last_hole[10];
+            let n = self.last_hole.len();
+            let late = 0.88 * self.last_hole[n - 2] + 0.12 * self.last_hole[n - 1];
             0.5 * (late - h)
         } else {
             0.0
@@ -514,7 +623,7 @@ impl Room {
     }
 }
 
-/// A violin that turns bow frames into sound, one millisecond at a time.
+/// A violin, or a cello by its preset, that turns bow frames into sound, one millisecond at a time.
 ///
 /// # Example
 ///
@@ -551,6 +660,7 @@ pub struct Violin {
     started: bool,
     rng: Rng,
     ears: [EarPath; 2],
+    neighbours: Vec<Neighbour>,
     room: Option<Room>,
     slips: u64,
 }
@@ -642,7 +752,21 @@ impl Violin {
             now: BowFrame::rest(440.0).sane(),
             started: false,
             rng: Rng::new(seed),
-            ears: [EarPath::new(), EarPath::new()],
+            ears: [EarPath::new(preset), EarPath::new(preset)],
+            neighbours: preset
+                .tuning
+                .iter()
+                .zip(preset.shared)
+                .filter(|s| s.1 > 0.0)
+                .map(|(f, z)| Neighbour {
+                    z,
+                    line: vec![0.0; DELAY],
+                    // one of the lost samples is the second line, which it does not have
+                    delay: FS / f + 1.0 - lost(preset.dull),
+                    ends: [0.0; 2],
+                    free: 1.0,
+                })
+                .collect(),
             room: (preset.room > 0.0).then(|| Room::new(preset.room)),
             slips: 0,
         }
@@ -709,6 +833,9 @@ impl Violin {
         let p = &self.preset;
         let steps = FRAME * OVERSAMPLE;
         let (mut af, mut ag, mut nf, mut ng) = (0.0, 0.0, 0.0, 0.0);
+        // what the two ends let pass, and how many samples that takes
+        let (bridge, nut) = ends(p.dull);
+        let lost = lost(p.dull);
         let (ear_sin, ear_cos) = (2.0 * core::f64::consts::PI * 0.35 / (PHI * PHI)).sin_cos();
         let mut acc = [0.0f64; 2];
         for k in 0..steps {
@@ -728,14 +855,32 @@ impl Violin {
                 for l in &mut self.lanes {
                     l.turn(ear_cos, ear_sin);
                 }
+                // the string under the bow is not open as well
+                for n in &mut self.neighbours {
+                    let free = if n0 > 1e-4 && (z / n.z - 1.0).abs() < 0.08 {
+                        0.0
+                    } else {
+                        1.0
+                    };
+                    n.free += 0.01 * (free - n.free);
+                }
             }
             // waves arriving at the bow, and the bridge with the whole body behind it
-            // 3.8 samples are lost at both ends of the string
-            let total = FS / f0 - 3.8;
+            // a few samples are lost at both ends of the string
+            let total = FS / f0 - lost;
             let from_bridge = Self::read(&self.left, self.at, beta * total);
             let from_nut = Self::read(&self.right, self.at, (1.0 - beta) * total);
-            let vb = (self.held + self.b0_sum * z * 2.0 * from_bridge) / (1.0 + self.b0_sum * z);
-            let push = z * (2.0 * from_bridge - vb);
+            // and the other strings, if they share it
+            let (mut others, mut weight) = (0.0, 0.0);
+            let mut from_others = [0.0; 4];
+            for (n, from) in self.neighbours.iter().zip(&mut from_others) {
+                *from = n.arriving(self.at);
+                others += n.z * 2.0 * *from;
+                weight += n.z;
+            }
+            let vb = (self.held + self.b0_sum * z * 2.0 * from_bridge + self.b0_sum * others)
+                / (1.0 + self.b0_sum * z + self.b0_sum * weight);
+            let push = z * (2.0 * from_bridge - vb) + (others - weight * vb);
             let (fp, fr) = (F64x8::splat(push), F64x8::splat(self.rub));
             let mut held = F64x8::splat(0.0);
             let (mut l_out, mut r_out) = (F64x8::splat(0.0), F64x8::splat(0.0));
@@ -762,8 +907,8 @@ impl Violin {
             acc[0] += l_out.reduce_sum();
             acc[1] += r_out.reduce_sum();
             // losses at both ends
-            self.bridge_lp += 0.45 * ((vb - from_bridge) - self.bridge_lp);
-            self.nut_lp += 0.62 * (-from_nut - self.nut_lp);
+            self.bridge_lp += bridge * ((vb - from_bridge) - self.bridge_lp);
+            self.nut_lp += nut * (-from_nut - self.nut_lp);
             let (back_b, back_n) = (0.9985 * 0.994 * self.bridge_lp, 0.9975 * self.nut_lp);
             let vh = back_b + back_n;
             // the hair under the string right now
@@ -771,7 +916,7 @@ impl Violin {
             self.rough += af * (e1 - self.rough);
             self.rosin += ag * (e2 - self.rosin);
             let (scale, grain) = (self.rough * nf, self.rosin * ng);
-            let bite = n0 / (av / 0.46 + 0.05);
+            let bite = n0 / p.weight / (av / 0.46 + 0.05);
             let bite = p.grain_floor + (1.0 - p.grain_floor) * ((bite / EASY - 1.35) / 1.2).clamp(0.0, 1.0);
             self.grit += (p.grain * bite - self.grit) * 2e-4;
             v *= 1.0 + p.hair * bite * scale;
@@ -824,11 +969,14 @@ impl Violin {
                 self.sticking = false;
             }
             // the scales cannot stand up any further than they do at about 0.7 N
-            self.rub = p.rub * n0.min(0.7) * scale * (v - (vh + force / zz)).abs() / (v.abs() + 0.02);
+            self.rub = p.rub * (n0 / p.weight).min(0.7) * scale * (v - (vh + force / zz)).abs() / (v.abs() + 0.02);
             let dv = force / zz;
             self.at = (self.at + 1) & (DELAY - 1);
             self.left[self.at] = back_n + dv;
             self.right[self.at] = back_b + dv;
+            for (n, from) in self.neighbours.iter_mut().zip(from_others) {
+                n.leave(self.at, vb, from, [bridge, nut]);
+            }
             if k % OVERSAMPLE == OVERSAMPLE - 1 {
                 let i = k / OVERSAMPLE;
                 for (ear, path) in self.ears.iter_mut().enumerate() {

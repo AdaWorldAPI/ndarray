@@ -8,6 +8,23 @@ Twenty features per 10 ms in, 16 kHz speech out. Reads Opus's weight file; the w
 - Left out: a Codec9 path. It was as accurate as 8 bits and took twice the time (EXO-677).
 - OPEN: `matmul_vec` for the four small `f32` layers rounds in another order than Opus; probably why 1 % of the frames differ (not isolated).
 
+## 2027-01-01: a cello in `hpc::audio::bowed`
+
+DECISION (operator: "oder du fügst ein Cello Modell in ndarray hinzu"). Branch
+`claude/admiring-carson-q6gba7`, for strada-rs, whose third voice went down to 55 Hz on a
+violin and only scratched.
+- `ViolinPreset::cello()` plus the fields `tuning`, `size`, `weight`, `dull`, `shared`. For the
+  violins they say what was fixed before; their output is unchanged bit for bit (hash over
+  4.5 s of golden, earthy and golden_earth).
+- MEASURED, string losses, 8 pitches, 0.8 to 2 times the flowing force: one slip a period in 17
+  of 32 cases with the violin's losses, in 28 of 32 with `dull: 3`.
+- MEASURED, open strings on the same bridge (`shared`) and a bridge that gives way 3.5 times
+  more: 25 of 27 clean, before 23. Notes that an open string knows swing more (C3 0.7 to
+  1.4 dB, G3 0.4 to 1.2, D4 0.4 to 1.1) and G3 rings 8 dB louder 0.3 s after the bow.
+- The preset also has a little more grain (0.12, violin 0.10), for a stroke that is felt: 20 of 27
+  clean within 10 %, the rest mostly a few small extra slips. At 0.14 it was 17.
+- OPEN: body scaled by rule, not fitted to an instrument. `Player` and `Phrase` know only the violin.
+
 ## 2026-12-29 — FEAT: `Blocks4`, products with 4-bit weights read in place
 
 Branch `claude/awesome-planck-vmbcp5`. For ONNX `MatMulNBits` (lance-graph-onnx re-exports it).
