@@ -25,6 +25,21 @@ violin and only scratched.
   clean within 10 %, the rest mostly a few small extra slips. At 0.14 it was 17.
 - OPEN: body scaled by rule, not fitted to an instrument. `Player` and `Phrase` know only the violin.
 
+## 2027-01-01: the body of a bowed string in blocks, as power sums
+
+DECISION (operator: "try the power sums block version for the body"). `hpc/audio/bowed/body.rs`.
+- A resonance left alone for n samples answers `c p^n x`. 32 samples are one product of a fixed
+  matrix with the state, and the 32 pushes go in with another. Through 12 Chebyshev points a polynomial meets
+  every `p^n` (modes up to 7 kHz), so the matrices have 12 rows. What the bridge feels of
+  pushes within the block is one series for the whole body.
+- It does not need the delay of the string, as was thought: the answer within a block is exact.
+- MEASURED, wasm simd128 in node, one string, us per ms of sound: violin 59.8 to 35.8, cello 61.6
+  to 41.4. Without all but one of nine lanes of the body it was 31.3 and 37.5, so little of it is left.
+- MEASURED against samples in `f64`: at the bridge -113 dB or better, at the ears -74 or better (the
+  turning of the resonances is straight within a millisecond).
+- Blocks of 16 and 64 samples: 41.8 and 35.2 us for the violin.
+- OPEN: now the string itself is the larger part, in `f64` and sample by sample.
+
 ## 2027-01-01: the body of a bowed string in `F32x16`
 
 DECISION (operator: "It doesn't make sense to use F64 when you can't afford the cross product").
