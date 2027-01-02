@@ -27,6 +27,7 @@
 //! fitted to a measured instrument, and one string sounds at a time: no double
 //! stops, no plucking.
 
+mod body;
 mod ear;
 mod engine;
 mod learn;
